@@ -17,6 +17,11 @@ pub(super) fn muted(theme: &Theme) -> text::Style {
     }
 }
 
+// Repaint the full history when tiny-skia replaces a scrolled list or switches tabs.
+pub(super) fn paper(theme: &Theme) -> container::Style {
+    container::background(theme.palette().background)
+}
+
 pub(super) fn rail(theme: &Theme) -> container::Style {
     container::background(tone(theme, color!(0xf2f2f2), color!(0x181818)))
 }

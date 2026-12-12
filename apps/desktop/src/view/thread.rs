@@ -223,14 +223,11 @@ impl Board {
             header,
             // Give scrolling its own opaque surface so partial repaints include the
             // full width of each visible line, even with a second scrolling pane.
-            scrollable(
-                container(content)
-                    .style(|theme: &Theme| { container::background(theme.palette().background) })
-            )
-            .direction(Direction::Vertical(
-                Scrollbar::new().width(6).scroller_width(5)
-            ))
-            .height(Fill),
+            scrollable(container(content).style(style::paper))
+                .direction(Direction::Vertical(
+                    Scrollbar::new().width(6).scroller_width(5)
+                ))
+                .height(Fill),
             self.composer(true)
         ]
         .width(THREAD_WIDTH)

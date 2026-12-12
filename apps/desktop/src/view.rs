@@ -292,7 +292,9 @@ impl Board {
             }
         }
         column![
-            scrollable(history).anchor_bottom().height(Fill),
+            scrollable(container(history).style(style::paper))
+                .anchor_bottom()
+                .height(Fill),
             rule::horizontal(1),
             self.composer(false)
         ]
