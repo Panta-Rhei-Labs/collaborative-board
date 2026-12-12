@@ -53,6 +53,7 @@ enum Msg {
     Origin(String),
     Token(String),
     Connect,
+    Account,
     SignOut,
     Theme,
     Reload,
@@ -102,6 +103,7 @@ struct Board {
     tab: Tab,
     query: String,
     dark: bool,
+    account_open: bool,
     evidence: bool,
     generation: u64,
     loading: bool,
@@ -278,10 +280,19 @@ impl Board {
         {
             return Task::none();
         }
-        if self.saving && !matches!(msg, Msg::Written(..) | Msg::SignOut) {
+        if self.saving
+            && !matches!(
+                msg,
+                Msg::Written(..) | Msg::SignOut | Msg::Account | Msg::Keyboard(_) | Msg::Theme
+            )
+        {
             return Task::none();
         }
+        if matches!(msg, Msg::Theme | Msg::Open(_) | Msg::Channel(_)) {
+            self.account_open = false;
+        }
         match msg {
+            Msg::Account => self.account_open = !self.account_open,
             Msg::Origin(value) => {
                 self.origin = value;
                 self.token.clear();
@@ -307,6 +318,7 @@ impl Board {
             Msg::Theme => self.dark = !self.dark,
             Msg::Reload => return self.reload(false),
             Msg::Poll if !self.loading => {
+                self.notice.clear();
                 return self.reload(self.selected.is_empty() || self.project.detail.is_some());
             }
             Msg::Detail(generation, result) if generation == self.generation => {
@@ -471,6 +483,15 @@ impl Board {
                 ..
             }) => {
                 use keyboard::key::Named::*;
+                if self.account_open {
+                    if key == Escape {
+                        self.account_open = false;
+                    }
+                    return Task::none();
+                }
+                if self.saving {
+                    return Task::none();
+                }
                 match key {
                     Tab if modifiers.shift() => return operation::focus_previous(),
                     Tab => return operation::focus_next(),
@@ -512,6 +533,33 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_controls_preserve_the_open_thread_and_draft() {
+        let mut app = Board {
+            selected: "replay".into(),
+            reply: "draft".into(),
+            ..Board::default()
+        };
+        let _ = app.update(Msg::Account);
+        assert!(app.account_open);
+        let _ = app.update(Msg::Theme);
+        assert!(app.dark && !app.account_open);
+        assert_eq!(app.selected, "replay");
+        assert_eq!(app.reply, "draft");
+    }
+
+    #[test]
+    fn sign_out_remains_available_during_a_transfer() {
+        let mut app = Board {
+            saving: true,
+            ..Board::default()
+        };
+        let _ = app.update(Msg::Account);
+        assert!(app.account_open);
+        let _ = app.update(Msg::SignOut);
+        assert!(!app.saving && !app.account_open);
+    }
 
     #[test]
     fn late_responses_do_not_restore_a_signed_out_session() {
