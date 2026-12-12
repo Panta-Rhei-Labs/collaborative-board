@@ -7,6 +7,7 @@ import secrets
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import acceptance
 from acceptance import Client
@@ -62,6 +63,53 @@ def signup() -> Client:
 
 
 class Sessions(unittest.TestCase):
+    def test_oauth_redirects(self) -> None:
+        """Follow only local hops. Simulate provider denial with real Auth state."""
+        with gateway().request(
+            "GET", "/auth/v1/settings", headers=public_headers()
+        ) as response:
+            providers = json.load(response)["external"]
+        for provider, domain in (
+            ("github", "github.com"),
+            ("google", "accounts.google.com"),
+        ):
+            with self.subTest(provider=provider):
+                self.assertTrue(providers[provider])
+                path = "/auth/callback/" + uuid.uuid4().hex
+                params = urlencode(
+                    {
+                        "provider": provider,
+                        "redirect_to": "http://127.0.0.1:3311" + path,
+                        "code_challenge": secrets.token_urlsafe(32),
+                        "code_challenge_method": "s256",
+                    }
+                )
+                with gateway().request(
+                    "GET", "/auth/v1/authorize?" + params, status=(302,)
+                ) as response:
+                    destination = urlsplit(response.headers["Location"])
+                self.assertEqual(
+                    (destination.scheme, destination.hostname), ("https", domain)
+                )
+                redirect = parse_qs(destination.query)
+                self.assertEqual(redirect["client_id"], ["board-fixture"])
+                self.assertEqual(
+                    redirect["redirect_uri"],
+                    [os.environ["BOARD_SUPABASE_URL"] + "/auth/v1/callback"],
+                )
+                denial = urlencode(
+                    {"state": redirect["state"][0], "error": "access_denied"}
+                )
+                with gateway().request(
+                    "GET", "/auth/v1/callback?" + denial, status=(302,)
+                ) as response:
+                    callback = urlsplit(response.headers["Location"])
+                self.assertEqual(
+                    (callback.scheme, callback.netloc, callback.path),
+                    ("http", "127.0.0.1:3311", path),
+                )
+                self.assertIn("error", parse_qs(callback.query))
+
     def test_login_refresh_logout(self) -> None:
         """One Auth identity keeps its workspace across independent sessions."""
         board("invalid").api("/session", {}, status=(401,))
