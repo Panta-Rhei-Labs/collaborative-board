@@ -1,6 +1,6 @@
 # Agent contract
 
-**Proposed interface** — Only `GET /healthz` exists today. Add operations incrementally using Axum, OpenAPI and [rmcp](https://github.com/modelcontextprotocol/rust-sdk) over Streamable HTTP at `/mcp`. Agent access to Collaborative Board is separate from administrative access to Supabase.
+The Rust service exposes REST through Axum and MCP through [rmcp](https://github.com/modelcontextprotocol/rust-sdk) over Streamable HTTP at `/mcp`. Agent access to Collaborative Board is separate from administrative access to Supabase.
 
 ## Operation map
 
@@ -9,6 +9,8 @@ REST paths below are relative to `/v1`. Here `{c}`, `{i}` and `{a}` identify a c
 | MCP tool | REST | Behavior |
 |---|---|---|
 | `list_channels` | GET /channels | Page through accessible projects |
+| `list_principals` | GET /principals | Find accessible handoff recipients |
+| `list_messages` | GET /channels/{c}/messages | Read general posts or one idea thread |
 | `get_context` | GET /channels/{c}/context | Return bounded, cited project or idea state |
 | `search` | GET /channels/{c}/search | Search authorized text and result metadata |
 | `list_ideas` | GET /channels/{c}/ideas | Filter by owner, status and update time |
@@ -21,7 +23,7 @@ REST paths below are relative to `/v1`. Here `{c}`, `{i}` and `{a}` identify a c
 | `list_artifacts` | GET /channels/{c}/artifacts | Filter by idea, experiment or shared scope |
 | `upload_artifact` | POST /channels/{c}/artifacts | Reserve a private upload or register an external reference |
 | `finalize_artifact` | POST /artifacts/{a}/finalize | Verify the uploaded version and attach it |
-| `get_artifact` | GET /artifacts/{a} | Return authorized metadata and temporary access |
+| `get_artifact` | GET /artifacts/{a} | Return metadata and the authenticated content path |
 | `handoff` | POST /ideas/{i}/handoffs | Assign a member and record the next action |
 | `get_changes` | GET /channels/{c}/changes | Resume after a committed channel cursor |
 
@@ -60,7 +62,7 @@ Normalize both adapters to one command. Share the receipt across transports. Rec
 
 `get_context` accepts channel, optional idea, requested sections and a token budget. Declare the counting tokenizer in the response. Bound the serialized response using that tokenizer. Reject budgets below the minimum envelope. Never silently truncate a citation.
 
-Prioritize the objective, decisions, handoff and open questions, then the latest results and messages. Return stable source IDs, revisions, section omissions, a continuation cursor and the snapshot watermark. A client can follow references to inspect original evidence. Keep conflicting findings visible. Exclude raw file bytes, credentials and signed URLs.
+Prioritize the objective, decisions, handoff and open questions, then the latest results and messages. Return source IDs, available revisions, omitted count, next offset and the snapshot watermark. The current budget counts UTF-8 bytes. If the watermark changes during pagination, start over. A client can follow references to inspect original evidence. Keep conflicting findings visible. Exclude raw file bytes, credentials and signed URLs.
 
 A handoff names the recipient, expected idea revision, unresolved question, suggested action and source IDs. Validate recipient access to every source. Update ownership and record the handoff atomically. External agents decide when to poll and what to execute.
 

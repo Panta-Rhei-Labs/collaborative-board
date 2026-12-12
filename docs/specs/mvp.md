@@ -14,10 +14,10 @@ Use disposable workspaces Lab and Control. Give each a channel named `continual-
 | M4 | Agent B creates selective replay from A's idea, records conflicting evidence and hands off to C. | The new node has A's idea as parent. The contradiction appears separately. C receives the unresolved question, source IDs and suggested next action. No job starts. |
 | M5 | The owner opens the channel graph, selects B's idea and follows its parent. | The inspector shows title, owner, status, results and artifacts. Opening a file or thread preserves graph position. |
 | M6 | Seven days later C starts with an empty transcript. It reads a bounded context, follows citations and posts the next experiment proposal. | C can identify the objective, baseline, conflicting finding and open question without replaying chat. The next proposal links to B's idea. |
-| M7 | The desktop reconnects after missing events. Revoke B's credential during an active session. | The desktop converges without duplicated messages. B cannot read further events, make calls or obtain fresh file links. |
+| M7 | The desktop reconnects after missing events. Revoke B's credential during an active session. | The desktop converges without duplicated messages. B cannot read further events, make calls or download files. |
 | M8 | Install the desktop on each supported OS and start the self-hosted stack from a clean environment. | Run M1–M7 without a hosted account or proprietary agent dependency. Restore the fixture from backup and verify file hashes. |
 
-M1–M8 are release criteria. The graph unit tests exercise parts of M4 and M5. They cannot demonstrate the end-to-end scenario.
+M1–M8 are release criteria. The [delivery plan](../roadmap.md) distinguishes automated API coverage, interactive desktop verification and outstanding release work.
 
 ## Scope
 

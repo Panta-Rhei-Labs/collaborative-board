@@ -2,6 +2,14 @@
 
 Use Docker with Compose v2 or newer, a POSIX shell, OpenSSL and curl. On Windows, run these commands in WSL with Docker Desktop integration. The first build downloads public images and Rust crates. The running stack needs no cloud account.
 
+## Local launcher
+
+Use [the launcher](../scripts/start-local.sh) for a single local workspace. It creates an owner named Owner and keeps the login in `data/local-owner.json`. This file grants owner access. Anyone who can run the launcher under your account can reopen the workspace after sign-out.
+
+If provisioning stops partway through, inspect `data/provisioning/result.json` privately before trying again. A successful response contains a token and principal ID. Preserve the response as `data/local-owner.json` and remove the empty provisioning directory. A lost response can leave an owner without a recoverable token. Verify the database before provisioning again.
+
+Use the manual steps below for multiple workspaces or a separately managed client.
+
 ## Start the board
 
 From the checkout root, generate credentials **once**. Keep the resulting `.env` private. The script refuses to overwrite an existing file. If you supply your own values, use three different random 32-byte values encoded as hex in `BOARD_DB_PASSWORD`, `BOARD_APP_PASSWORD` and `BOARD_ADMIN_TOKEN`.

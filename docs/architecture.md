@@ -4,7 +4,7 @@
 
 ```text
 Linux / macOS / Windows              External agents
-  Rust desktop + SQLite                REST or MCP
+  Rust desktop + memory                REST or MCP
            | REST + SSE                   |
            +---------------+--------------+
                            |
@@ -16,8 +16,8 @@ Linux / macOS / Windows              External agents
                            |
          +-----------------+-------------------+
          |                 |                   |
-  PostgreSQL + SQLx    Auth verifier     S3-compatible API
-  records and events   human sessions    private objects
+  PostgreSQL + SQLx    Token checks      S3-compatible API
+  records and events   role grants    private objects
 ```
 
 ## How an experiment reaches a desktop
@@ -25,14 +25,14 @@ Linux / macOS / Windows              External agents
 1. An external agent runs a trial in its own environment. It submits a result through the [MCP or REST contract](specs/agents.md).
 2. The adapter parses the request. The application resolves the principal, checks membership and loads the idea in scope.
 3. One transaction records the experiment, retry receipt and change event. The response includes the experiment ID and revision.
-4. A connected desktop receives the event through SSE. If disconnected, it resumes from a durable cursor. SQLite stores a disposable projection partitioned by account and workspace.
+4. The desktop checks project cursors every four seconds and refreshes the in-memory snapshot on change. Clients that need live updates can subscribe to SSE and replay from a durable cursor.
 5. The inspector resolves the latest result and links to the original run. Uploads become visible only after [artifact verification](specs/data.md#artifacts).
 
 ## Why one service
 
 Separate API and MCP implementations would each need to handle a lost response and a subsequent retry. A single operation can return the original experiment through either adapter. Both adapters deploy together, so transport changes share a release cycle.
 
-Begin with modules inside `apps/server` for handlers, commands and persistence as each gains a caller. Keep value types and graph rules in `collaborative-board-domain`. Add the server's domain dependency with the first domain route. Avoid a separate service per entity.
+Begin with modules inside `apps/server` for handlers, commands and persistence as each gains a caller. Keep value types and graph rules in `collaborative-board-domain`. Avoid a separate service per entity.
 
 ## State and scaling
 
@@ -45,9 +45,9 @@ Run replicas against the same database when measurements warrant it. Wake stream
 | Environment | Backend | Services |
 |---|---|---|
 | Bootstrap | Loopback binary | None |
-| Integration tests | Isolated Rust process | Disposable local Supabase with synthetic users and private storage |
-| First shared instance | One Rust container on a host chosen later | Supabase Postgres, Auth and Storage |
-| Self-hosted release | Same image via Compose | Self-hosted Supabase, no cloud account |
+| Integration tests | Isolated Rust process | Disposable PostgreSQL 17, synthetic users and private storage |
+| First shared instance | One Rust container on a host chosen later | PostgreSQL, application credentials and an optional S3 store |
+| Self-hosted release | Same image via Compose | PostgreSQL and private persistent volumes, no cloud account |
 
 Keep provider configuration in the server. Use TLS for remote connections. Package migration and backup procedures separately from process startup. Test restoration of database records and object bytes together.
 
@@ -55,6 +55,6 @@ A free hosted project is optional for small pilots. Recheck [capacity](https://s
 
 ## Decisions still open
 
-- Choose Iced after the [desktop trial](specs/desktop.md) measures real workloads.
+- Keep Iced for the MVP. Complete the remaining [desktop trial](specs/desktop.md) measurements before packaging.
 - Choose the container host, region and backup policy before storing shared research.
 - Set retention, upload limits and signed URL lifetimes before exposing storage outside a local installation.

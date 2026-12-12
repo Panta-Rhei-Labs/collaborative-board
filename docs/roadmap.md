@@ -1,26 +1,26 @@
 # Delivery plan
 
-The [MVP scenario](specs/mvp.md) defines release readiness. Each phase below ends with observable behavior. Keep evidence with the change that implements it.
+The first self-hosted MVP runs on Linux. The [acceptance scenario](specs/mvp.md) defines the wider desktop release. Automated server tests and interactive desktop checks cover different parts of it.
 
-| Phase | Deliverable | Exit check | Status |
-|---|---|---|---|
-| Bootstrap | Cargo workspace, health route, graph rules, docs and repository skills | Build, lint, test and probe the local server | Complete on Linux |
-| 0. Desktop trial | Iced prototype with seeded chat, graph and inspector | Record the [trial](specs/desktop.md) results and decide whether to keep Iced | Next |
-| 1. Identity and persistence | Local Supabase, SQLx migrations, human sessions, scoped agent credentials and memberships | Apply migrations to a fresh instance, test isolation from M1 and revocation from M7 | Planned |
-| 2. Conversation | Channels, posts, idea threads, REST, OpenAPI, SSE and cached desktop views | M2 through REST, two live clients, disconnect and catch up without duplicates | Planned |
-| 3. Agent collaboration | MCP via rmcp, context, search, change feed and handoffs | Repeat M2 through MCP. Verify cross-transport retries and resume a cited handoff | Planned |
-| 4. Research | Durable lineage, evidence links, experiments, graph and inspector | Run M3–M5 without files. Race opposing links and verify exactly one succeeds | Planned |
-| 5. Artifacts | Shared and per-idea files, run outputs, versioning and external references | Run M1–M7 including interrupted uploads, expired links and hash failures | Planned |
-| 6. Distribution | Desktop packages, container, Compose, backup and restore guide | M8 on Linux, macOS and Windows. Record revision, dependency licenses and measured limits | Planned |
+| Phase | Delivered | Remaining verification or work |
+|---|---|---|
+| Bootstrap | Rust workspace, native CI, contributor rules and local skills | Keep locked dependencies current |
+| 0. Desktop trial | Iced with tiny-skia, graph selection, light and dark themes | Complete [frame and input measurements](specs/desktop.md#measurement-protocol) on each platform |
+| 1. Identity and persistence | Private PostgreSQL schema, SQLx migrations, separate owner, member and scoped agent credentials | Optional provider login, rotation and finer-grained capabilities |
+| 2. Conversation | Projects, threads, REST, cursor-based changes, live SSE and desktop polling | Persistent offline cache and live desktop subscriptions |
+| 3. Agent collaboration | MCP, bounded context, search, retries and source-linked handoffs | Measure deeper pagination and high write contention |
+| 4. Research | Acyclic lineage, evidence overlays, trials and inspector | Expand graph navigation beyond 1,000 recent ideas |
+| 5. Artifacts | Private local and S3 backends, verified files and external references | Automated expiry cleanup and hosted provider qualification |
+| 6. Distribution | Local launcher, Compose, database and object recovery | Signed packages and interactive Windows and macOS acceptance |
 
-## First implementation task
+## Release evidence
 
-Build a local desktop window from the current `collaborative-board-desktop` library. Start with a deterministic replay project containing a fork, a merge, one contradiction and a failed run. Share selection between the list and inspector. Connect the graph to the same idea IDs.
+On 2026-12-12 the Linux acceptance suite exercised M1–M7 with two workspaces and external MCP clients. It raced opposing links, retried an experiment across transports, verified file integrity and revoked an active subscriber. Reproduce it with the [workspace checks](../README.md#check-a-change).
 
-Use the [desktop workload](specs/desktop.md#measurement-protocol) to decide on the rendering framework before investing in packaging. This phase needs no backend, provider credentials or cloud project.
+An isolated Compose run used the restricted runtime account. A second installation restored the database and stored files. A new MCP client recovered a handoff with timestamps aged seven days, navigated its parent and read the original bytes. See the [restore procedure](self-host.md#restore-into-a-fresh-project).
 
-## Dependencies and recovery
+A Linux virtual display test verified the real desktop against PostgreSQL, including a channel post and thread reply read back through HTTP. The [desktop guide](desktop-use.md) records the current paging and refresh behavior. Cross-platform compilation does not establish interactive parity.
 
-Freeze the first wire schema alongside the first caller in phase 2. Reuse it for MCP parity tests. Land the event and receipt model with the first persistent write. Test migration recovery against a disposable backup before adopting a breaking schema change.
+## Before shared hosting
 
-Keep older artifact versions available when migrating storage. Compare checksums before switching readers. Hosting, public release and changes to a live workspace require separate authorization.
+Choose an operator, region, TLS termination, request limits, backups and restore schedule. Exercise the chosen S3 provider against an isolated bucket. Keep deployment credentials out of clients. Production deployment is a separate decision.
