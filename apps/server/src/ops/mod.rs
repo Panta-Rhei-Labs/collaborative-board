@@ -22,7 +22,7 @@ pub async fn run(
     };
     match op {
         "create_idea" => ideas::create(db, &scope, args).await,
-        "get_idea" => ideas::get(db, channel_id, required(args, "idea_id", 64)?).await,
+        "get_idea" => ideas::get(db, channel_id, args).await,
         "update_idea" => ideas::update(db, channel_id, args).await,
         "link_ideas" => ideas::link(db, &scope, args).await,
         "list_ideas" => ideas::list(db, channel_id, args).await,

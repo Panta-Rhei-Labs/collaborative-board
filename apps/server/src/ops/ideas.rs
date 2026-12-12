@@ -48,23 +48,31 @@ async fn card(db: &mut Db, channel: &str, idea: &str) -> Result<Value> {
         .ok_or_else(Error::not_found)
 }
 
-pub(super) async fn get(db: &mut Db, channel: &str, idea: &str) -> Result<Value> {
+pub(super) async fn get(db: &mut Db, channel: &str, args: &Value) -> Result<Value> {
+    let idea = required(args, "idea_id", 64)?;
+    let page = Page::parse(args)?;
+    let mut more = false;
     let mut response = card(db, channel, idea).await?;
     for table in ["messages", "experiments", "handoffs"] {
         // Identifiers come exclusively from this closed list.
         let mut items: Vec<Value> = sqlx::query_scalar(&format!(
             "SELECT to_jsonb(r) FROM {table} r WHERE channel_id=$1 AND idea_id=$2
-             ORDER BY created_at DESC,id DESC LIMIT 101"
+             ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4"
         ))
         .bind(channel)
         .bind(idea)
+        .bind(page.limit + 1)
+        .bind(page.offset)
         .fetch_all(&mut *db)
         .await?;
-        response[format!("more_{table}")] = Value::Bool(items.len() > 100);
-        items.truncate(100);
+        let has_more = items.len() > page.limit as usize;
+        more |= has_more;
+        response[format!("more_{table}")] = Value::Bool(has_more);
+        items.truncate(page.limit as usize);
         items.reverse();
         response[table] = Value::Array(items);
     }
+    response["next_offset"] = more.then_some(page.offset + page.limit).into();
     Ok(response)
 }
 

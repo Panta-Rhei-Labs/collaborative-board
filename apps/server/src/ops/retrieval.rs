@@ -89,7 +89,16 @@ fn pack(
                 break;
             }
             // A single long source must not trap the reader on one page.
-            *record = json!({"id":record["id"],"section":record["section"],"truncated":true});
+            let mut citation =
+                json!({"id":record["id"],"section":record["section"],"truncated":true});
+            if let Some(idea) = record["idea_id"].as_str() {
+                let mut scoped = citation.clone();
+                scoped["idea_id"] = idea.into();
+                if base + scoped.to_string().len() <= budget {
+                    citation = scoped;
+                }
+            }
+            *record = citation;
             size = record.to_string().len();
             if base + size > budget {
                 return Err(Error::bad("budget_too_small"));
@@ -119,6 +128,15 @@ mod tests {
         );
         assert_eq!(page["next_offset"], 3);
         assert_eq!(page["omitted"], 2);
+    }
+
+    #[test]
+    fn oversized_runs_keep_the_parent_idea_when_possible() {
+        let run =
+            json!({"id":"run","section":"results","idea_id":"parent","summary":"x".repeat(800)});
+        let page = pack(1, 1, 0, 256, json!([run])).unwrap();
+        assert_eq!(page["items"][0]["idea_id"], "parent");
+        assert!(page.to_string().len() <= 256);
     }
 
     #[test]
