@@ -1,4 +1,5 @@
 //! Shared application boundary for HTTP and agent calls.
+mod files;
 mod identity;
 mod ops;
 mod rest;
@@ -22,6 +23,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Clone)]
 pub struct App {
     pub pool: PgPool,
+    pub storage: files::Storage,
     admin: Option<[u8; 32]>,
 }
 
@@ -129,6 +131,7 @@ impl App {
         }
         Ok(Self {
             pool,
+            storage: files::Storage::from_env()?,
             admin: admin.map(|s| Sha256::digest(s.as_bytes()).into()),
         })
     }
@@ -142,6 +145,7 @@ pub fn router(app: Option<App>) -> Router {
             identity::routes()
                 .merge(streams::routes())
                 .merge(rest::routes())
+                .merge(files::routes())
                 .with_state(app),
         )
         .layer(axum::middleware::map_response(
@@ -176,18 +180,27 @@ pub async fn call(app: &App, token: &str, op: &str, args: Value) -> Result<Value
                         .await?;
                     resolved.as_str()
                 }
+                "get_artifact" | "finalize_artifact" => {
+                    resolved = sqlx::query_scalar("SELECT channel_id FROM artifacts WHERE id=$1")
+                        .bind(required(&args, "artifact_id", 64)?)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                    resolved.as_str()
+                }
                 _ => required(&args, "channel_id", 64)?,
             };
             authorize(&mut tx, &actor, channel).await?;
             match op {
-                "get_changes" => streams::page(&mut tx, channel, &args).await?,
+                "get_changes" => streams::page(&mut tx, &actor, channel, &args).await?,
+                "list_artifacts" | "get_artifact" => {
+                    files::run(app, &mut tx, &actor, channel, op, &args).await?
+                }
                 "list_ideas" | "get_idea" | "list_messages" | "search" | "get_context" => {
                     ops::run(app, &mut tx, &actor, channel, op, &args).await?
                 }
-                "update_channel" | "post_message" | "create_idea" | "update_idea"
-                | "link_ideas" | "record_experiment" | "handoff" => {
-                    write(app, &mut tx, &actor, channel, op, &args).await?
-                }
+                "upload_artifact" | "finalize_artifact" | "update_channel" | "post_message"
+                | "create_idea" | "update_idea" | "link_ideas" | "record_experiment"
+                | "handoff" => write(app, &mut tx, &actor, channel, op, &args).await?,
                 _ => return Err(Error::not_found()),
             }
         }
@@ -223,6 +236,9 @@ async fn write(
         return Ok(result);
     }
     let result = match op {
+        "upload_artifact" | "finalize_artifact" => {
+            files::run(app, db, actor, channel, op, args).await?
+        }
         "update_channel" => streams::edit(db, actor, channel, args).await?,
         _ => ops::run(app, db, actor, channel, op, args).await?,
     };

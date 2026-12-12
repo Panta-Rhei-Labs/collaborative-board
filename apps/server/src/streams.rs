@@ -55,7 +55,7 @@ async fn update(
     ))
 }
 
-pub async fn page(db: &mut Db, id: &str, args: &Value) -> Result<Value> {
+pub async fn page(db: &mut Db, actor: &Actor, id: &str, args: &Value) -> Result<Value> {
     let after = match &args["after"] {
         Value::Null => 0,
         Value::String(s) => s.parse().map_err(|_| Error::bad("invalid_cursor"))?,
@@ -78,8 +78,17 @@ pub async fn page(db: &mut Db, id: &str, args: &Value) -> Result<Value> {
         return Ok(json!({"cursor":head,"items":[]}));
     }
     let limit = if args["_stream"] == true { 1i64 } else { 100 };
-    let items:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('actor_id',actor_id,'operation',operation,'result',result,'cursor',cursor,'created_at',created_at) FROM events WHERE channel_id=$1 AND cursor>$2 ORDER BY cursor LIMIT $3")
+    let mut items:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('actor_id',actor_id,'operation',operation,'result',result,'cursor',cursor,'created_at',created_at) FROM events WHERE channel_id=$1 AND cursor>$2 ORDER BY cursor LIMIT $3")
         .bind(id).bind(after).bind(limit).fetch_all(db).await?;
+    // Preserve cursor continuity without disclosing unverified file metadata.
+    for event in &mut items {
+        if event["operation"] == "upload_artifact"
+            && event["result"]["status"] == "reserved"
+            && event["actor_id"] != actor.id
+        {
+            event["result"] = Value::Null;
+        }
+    }
     let cursor = items
         .last()
         .map_or(after, |item| item["cursor"].as_i64().unwrap_or(after));

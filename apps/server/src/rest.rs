@@ -12,6 +12,22 @@ use std::collections::HashMap;
 pub fn routes() -> Router<App> {
     Router::new()
         .route(
+            "/v1/channels/{channel_id}/artifacts",
+            get(read).layer(Extension("list_artifacts")),
+        )
+        .route(
+            "/v1/channels/{channel_id}/artifacts",
+            post(mutate).layer(Extension("upload_artifact")),
+        )
+        .route(
+            "/v1/artifacts/{artifact_id}",
+            get(read).layer(Extension("get_artifact")),
+        )
+        .route(
+            "/v1/artifacts/{artifact_id}/finalize",
+            post(mutate).layer(Extension("finalize_artifact")),
+        )
+        .route(
             "/v1/channels/{channel_id}/ideas",
             get(read).layer(Extension("list_ideas")),
         )

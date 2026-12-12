@@ -34,7 +34,10 @@ impl AsRef<[u8]> for Download {
 }
 
 pub fn routes() -> Router<App> {
-    Router::new().route("/v1/artifacts/{id}/content", get(download).put(upload))
+    Router::new().route(
+        "/v1/artifacts/{artifact_id}/content",
+        get(download).put(upload),
+    )
 }
 
 #[derive(sqlx::FromRow)]
