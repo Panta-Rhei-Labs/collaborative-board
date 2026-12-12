@@ -20,6 +20,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
 
@@ -101,9 +102,13 @@ class Client:
         )
         return Client(self.port, workspace["token"])
 
-    def agent(self, channel_id: str, name: str) -> tuple[str, "Client"]:
+    def principals(self) -> dict[str, dict]:
+        return {row["id"]: row for row in self.api("/principals")["items"]}
+
+    def agent(self, channel_id: str, name: str, **options: str) -> tuple[str, "Client"]:
         record = self.api(
-            "/principals", {"name": name, "role": "agent", "channel_id": channel_id}
+            "/principals",
+            {"name": name, "role": "agent", "channel_id": channel_id, **options},
         )
         return record["id"], Client(self.port, record["token"])
 
@@ -137,6 +142,9 @@ class Board(unittest.TestCase):
             "/channels", PROJECT | {"context": "Independent control"}
         )["id"]
         self.a_id, self.a = self.owner.agent(self.channel, "A")
+
+    def join_member(self, invitation: dict) -> Client:
+        return Client(self.owner.port, invitation["token"])
 
 
 class Identity(Board):
@@ -387,6 +395,9 @@ class MCP:
             )
         return message["result"]
 
+    def catalog(self) -> set[str]:
+        return {tool["name"] for tool in self.rpc("tools/list", {})["tools"]}
+
     def tool(self, name: str, *, error: str | None = None, **args: object) -> dict:
         result = self.rpc("tools/call", {"name": name, "arguments": args})
         obj = result["structuredContent"]
@@ -395,6 +406,32 @@ class MCP:
                 f"{name} returned error {obj.get('error')}, expected {error}"
             )
         return obj
+
+
+READ_TOOLS = {
+    "list_channels",
+    "list_principals",
+    "list_messages",
+    "get_context",
+    "search",
+    "list_ideas",
+    "get_idea",
+    "list_artifacts",
+    "get_artifact",
+    "get_changes",
+}
+CONTRIBUTOR_TOOLS = READ_TOOLS | {
+    "post_message",
+    "create_idea",
+    "update_idea",
+    "link_ideas",
+}
+RESEARCH_TOOLS = CONTRIBUTOR_TOOLS | {
+    "record_experiment",
+    "upload_artifact",
+    "finalize_artifact",
+    "handoff",
+}
 
 
 class Collaboration(Board):
@@ -414,22 +451,178 @@ class Collaboration(Board):
             status=(403,),
         ):
             pass
-        catalog = {t["name"] for t in agent.rpc("tools/list", {})["tools"]}
-        self.assertTrue(
-            {
-                "create_idea",
-                "get_context",
-                "handoff",
-                "get_changes",
-                "record_experiment",
-            }
-            <= catalog
-        )
+        self.assertEqual(agent.catalog(), RESEARCH_TOOLS)
         agent.tool("get_context", channel_id=self.control, error="not_found")
         self.owner.api(f"/principals/{self.a_id}", method="DELETE")
         with self.a.request(
             "POST", "/mcp", request, headers=agent.headers, status=(401,)
         ):
+            pass
+
+    def test_agent_permissions(self) -> None:
+        """M1. Discovery, REST and direct MCP calls enforce the same grant."""
+        owner_id = self.owner.api("/channels")["actor"]["id"]
+        default = self.owner.principals()[self.a_id]
+        self.assertEqual(default["sponsor_id"], owner_id)
+        self.assertEqual(default["permission"], "researcher")
+        self.assertIsNone(default["last_seen_at"])
+        MCP(self.a).tool("list_channels")
+        seen = self.owner.principals()[self.a_id]["last_seen_at"]
+        # Python 3.10 needs the numeric UTC offset.
+        normalized = seen.replace("Z", "+00:00")
+        self.assertEqual(datetime.fromisoformat(normalized).utcoffset(), timedelta(0))
+
+        reader_id, reader = self.owner.agent(
+            self.channel, "Reader", permission="read_only"
+        )
+        observer = MCP(reader)
+        self.assertEqual(observer.catalog(), READ_TOOLS)
+        roster = {row["id"]: row for row in observer.tool("list_principals")["items"]}
+        self.assertEqual(roster[reader_id]["permission"], "read_only")
+        self.assertFalse(
+            any("token" in row or "token_hash" in row for row in roster.values())
+        )
+        self.assertNotIn(reader_id, self.other.principals().keys())
+        observer.tool("get_context", channel_id=self.channel)
+        observer.tool("get_context", channel_id=self.control, error="not_found")
+        posts = self.path + "/messages"
+        denied = reader.api(posts, {"body": "Blocked"}, status=(403,))
+        self.assertEqual(denied["error"], "forbidden")
+        observer.tool(
+            "post_message",
+            channel_id=self.channel,
+            body="Blocked",
+            idempotency_key="blocked",
+            error="forbidden",
+        )
+        self.assertEqual(reader.api(posts)["items"], [])
+
+        _, writer = self.owner.agent(self.channel, "Writer", permission="contributor")
+        contributor = MCP(writer)
+        self.assertEqual(contributor.catalog(), CONTRIBUTOR_TOOLS)
+        idea = writer.api(
+            self.path + "/ideas", {"title": "Replay", "hypothesis": "Helps"}
+        )
+        trial = {"outcome": "completed", "summary": "Not permitted"}
+        denied = writer.api(f"/ideas/{idea['id']}/experiments", trial, status=(403,))
+        self.assertEqual(denied["error"], "forbidden")
+        contributor.tool(
+            "record_experiment",
+            idea_id=idea["id"],
+            idempotency_key="trial",
+            error="forbidden",
+            **trial,
+        )
+        reference = {"filename": "run.txt", "external_uri": "s3://bucket/run"}
+        writer.api(self.path + "/artifacts", reference, status=(403,))
+        contributor.tool(
+            "upload_artifact",
+            channel_id=self.channel,
+            idempotency_key="file",
+            error="forbidden",
+            **reference,
+        )
+        changes = observer.tool("get_changes", channel_id=self.channel, after=0)
+        self.assertEqual(
+            [row["operation"] for row in changes["items"]], ["create_idea"]
+        )
+
+        file_id = reserve(self.owner, self.path, "run.txt", b"trial")
+        content = f"/v1/artifacts/{file_id}/content"
+        with writer.request("PUT", content, b"trial", status=(403,)):
+            pass
+
+    def test_agent_sponsorship_and_rotation(self) -> None:
+        """M1. Rotation keeps attribution. Removing a sponsor disables their agents."""
+        grant = {"role": "agent", "channel_id": self.channel, "name": "Delegate"}
+        self.owner.api("/principals", grant | {"permission": "admin"}, status=(400,))
+        human = {"role": "member", "name": "Sponsor", "channel_id": self.channel}
+        for options in ({"permission": "read_only"}, {"sponsor_id": self.a_id}):
+            self.owner.api("/principals", human | options, status=(400,))
+        foreign = self.other.api("/channels")["actor"]["id"]
+        for invalid in (foreign, self.a_id):
+            self.owner.api(
+                "/principals", grant | {"sponsor_id": invalid}, status=(404,)
+            )
+
+        invitation = self.owner.api("/principals", human)
+        sponsor = invitation["id"]
+        member = self.join_member(invitation)
+        self.assertIs(self.owner.principals()[sponsor]["pending"], False)
+        second = self.owner.api("/channels", {"name": "unrelated"})["id"]
+        sponsored = grant | {"sponsor_id": sponsor, "permission": "contributor"}
+        self.owner.api("/principals", sponsored | {"channel_id": second}, status=(404,))
+        member.api("/principals", sponsored, status=(403,))
+        record = self.owner.api("/principals", sponsored)
+        agent_id = record["id"]
+        previous = Client(self.owner.port, record["token"])
+        agent = MCP(previous)
+        message = agent.tool(
+            "post_message",
+            channel_id=self.channel,
+            body="Evidence",
+            idempotency_key="post",
+        )
+        rotate = f"/principals/{agent_id}/rotate"
+        self.owner.api(f"/principals/{sponsor}/rotate", {}, status=(404,))
+        self.other.api(rotate, {}, status=(404,))
+        member.api(rotate, {}, status=(403,))
+        previous.api(rotate, {}, status=(403,))
+        replacement = self.owner.api(rotate, {})
+        self.assertEqual(replacement["id"], agent_id)
+        current = Client(self.owner.port, replacement["token"])
+        rotated = MCP(current)
+        self.assertEqual(rotated.catalog(), CONTRIBUTOR_TOOLS)
+        self.assertEqual(self.owner.principals()[agent_id]["sponsor_id"], sponsor)
+        posts = self.path + "/messages"
+        self.assertEqual(current.api(posts, {"body": "Evidence"}, key="post"), message)
+        current.api(f"/channels/{second}/messages", status=(404,))
+        self.assert_unauthorized(previous, agent.headers)
+
+        # A handoff back to the sponsor must not prevent revoking the grant.
+        _, researcher = self.owner.agent(self.channel, "Researcher", sponsor_id=sponsor)
+        idea = researcher.api(
+            self.path + "/ideas", {"title": "Race", "hypothesis": "Can we reproduce?"}
+        )
+        start = threading.Barrier(2)
+
+        def handoff() -> dict:
+            start.wait()
+            return researcher.api(
+                f"/ideas/{idea['id']}/handoffs",
+                {
+                    "recipient_id": sponsor,
+                    "expected_revision": idea["revision"],
+                    "question": "Repeat?",
+                    "next_action": "Check baseline",
+                    "source_ids": [message["id"]],
+                },
+                status=(200, 201, 401, 404, 409),
+            )
+
+        with ThreadPoolExecutor() as pool:
+            result = pool.submit(handoff)
+            start.wait()
+            self.owner.api(f"/principals/{sponsor}", method="DELETE")
+            self.assertIn(
+                result.result().get("error"),
+                (None, "unauthenticated", "not_found", "recipient_busy"),
+            )
+        researcher.api("/channels", status=(401,))
+        self.assert_unauthorized(current, rotated.headers)
+        self.owner.api(rotate, {}, status=(404,))
+        self.owner.api("/principals", sponsored, status=(404,))
+        self.assertNotIn(agent_id, self.owner.principals().keys())
+        history = self.a.api(posts)["items"]
+        self.assertEqual(
+            [(row["id"], row["actor_id"]) for row in history],
+            [(message["id"], agent_id)],
+        )
+
+    def assert_unauthorized(self, client: Client, headers: dict) -> None:
+        client.api("/channels", status=(401,))
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        with client.request("POST", "/mcp", request, headers=headers, status=(401,)):
             pass
 
     def test_handoff(self) -> None:

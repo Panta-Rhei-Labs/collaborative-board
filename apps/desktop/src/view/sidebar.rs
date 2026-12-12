@@ -37,7 +37,11 @@ impl Board {
         list = list
             .push(space().height(13))
             .push(section("PEOPLE & AGENTS"));
-        for person in &self.people {
+        for person in self
+            .people
+            .iter()
+            .filter(|p| p.channel_id.as_ref().is_none_or(|c| c == &self.channel))
+        {
             list = list.push(
                 row![
                     avatar(&person.role, 22.),

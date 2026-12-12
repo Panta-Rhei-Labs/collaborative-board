@@ -20,6 +20,18 @@ A rejected invitation returns 403. An existing member trying to claim another in
 
 For a channel command, put the target ID in the path and send a unique `Idempotency-Key` header. Use an identical key and payload on a retry. The [retry example](specs/agents.md#a-lost-response) covers switching transports. A finalization request requires an empty JSON object. Transfer file bytes separately with `PUT /v1/artifacts/{artifact_id}/content`.
 
+## Manage agent credentials
+
+The workspace owner issues a credential with `POST /v1/principals`.
+
+```json
+{"name":"Scout","role":"agent","channel_id":"<channel UUID>","sponsor_id":"<human UUID>","permission":"read_only"}
+```
+
+Select the sponsor from active, joined humans visible to the project in `GET /v1/principals`. Omit `sponsor_id` to use the issuing owner. Specify [permission](specs/agents.md#agent-permissions) explicitly. Omitting it grants researcher access for older clients. Directory entries include `pending` and agents include `sponsor_id`, `permission` and nullable `last_seen_at`.
+
+`POST /v1/principals/{id}/rotate` with `{}` replaces the credential. Creation and rotation return `id` and a one-time `token`. Neither request is replay-safe. If the response is lost, inspect the directory and rotate again. Rotation keeps the same principal, scope, sponsor, history and retry receipts. `DELETE /v1/principals/{id}` revokes a principal and any agents they sponsor.
+
 ## Read a project
 
 Set `BOARD_TOKEN` from the calling process's secret store and `CHANNEL_ID` from the returned channel list. Keep shell tracing off. This example passes the credential through standard input.

@@ -116,7 +116,7 @@ struct Membership {
 
 pub(super) async fn member(db: &mut Db, uid: Uuid) -> Result<Option<Actor>> {
     let binding: Option<Membership> = sqlx::query_as(
-        "SELECT id, workspace_id, name, role, channel_id, revoked
+        "SELECT id, workspace_id, name, role, channel_id, permission, revoked
          FROM principals WHERE supabase_user_id=$1 FOR SHARE",
     )
     .bind(uid)
@@ -156,7 +156,7 @@ pub(super) async fn session(
         (None, Some(token)) => sqlx::query_as(
             "UPDATE principals SET supabase_user_id=$1, token_hash=NULL
              WHERE token_hash=$2 AND role='member' AND NOT revoked AND supabase_user_id IS NULL
-             RETURNING id, workspace_id, name, role, channel_id",
+             RETURNING id, workspace_id, name, role, channel_id, permission",
         )
         .bind(uid)
         .bind(invitation_hash(&token))
@@ -175,7 +175,7 @@ pub(super) async fn session(
                 .await?;
             sqlx::query_as(
                 "INSERT INTO principals(id,workspace_id,name,role,supabase_user_id)
-                 VALUES ($1,$2,$3,'owner',$4) RETURNING id, workspace_id, name, role, channel_id",
+                 VALUES ($1,$2,$3,'owner',$4) RETURNING id, workspace_id, name, role, channel_id, permission",
             )
             .bind(Uuid::new_v4().to_string())
             .bind(workspace)

@@ -41,7 +41,39 @@ pub fn routes(app: App) -> Router {
 }
 
 #[derive(Clone)]
-struct Credential(String);
+struct Credential {
+    token: String,
+    actor: crate::Actor,
+}
+
+impl Credential {
+    fn from_context(context: &RequestContext<RoleServer>) -> Result<&Self, ErrorData> {
+        context
+            .extensions
+            .get::<Parts>()
+            .and_then(|parts| parts.extensions.get::<Self>())
+            .ok_or_else(|| ErrorData::internal_error("Missing authentication context", None))
+    }
+
+    // Best effort after success. Avoid upgrading the request's shared row lock,
+    // or making a committed tool call appear to fail if presence cannot be saved.
+    async fn record_usage(&self, app: &App) {
+        if self.actor.role != "agent" {
+            return;
+        }
+        let _ = sqlx::query(
+            "UPDATE principals SET last_seen_at=statement_timestamp()
+             WHERE id IN (
+                SELECT id FROM principals WHERE id=$1 AND NOT revoked
+                  AND (last_seen_at IS NULL OR last_seen_at < statement_timestamp() - interval '60 seconds')
+                FOR NO KEY UPDATE SKIP LOCKED
+             )",
+        )
+        .bind(&self.actor.id)
+        .execute(&app.pool)
+        .await;
+    }
+}
 
 async fn authenticate(
     State(app): State<App>,
@@ -51,12 +83,10 @@ async fn authenticate(
     let token = crate::bearer(request.headers())?.to_owned();
     // Authenticate discovery and initialization too. Release this connection
     // before dispatch so a tool can run even with a one-connection pool.
-    {
-        let (tx, _) = crate::authenticate(&app, &token).await?;
-        tx.commit().await?;
-    }
+    let (tx, actor) = crate::authenticate(&app, &token).await?;
+    tx.commit().await?;
     request.headers_mut().remove(AUTHORIZATION);
-    request.extensions_mut().insert(Credential(token));
+    request.extensions_mut().insert(Credential { token, actor });
     Ok(next.run(request).await)
 }
 
@@ -73,12 +103,17 @@ impl ServerHandler for Board {
     async fn list_tools(
         &self,
         request: Option<PaginatedRequestParams>,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         reject_cursor(request.as_ref())?;
-        Ok(ListToolsResult::with_all_items(
-            CATALOG.iter().map(|entry| entry.tool.clone()).collect(),
-        ))
+        let credential = Credential::from_context(&context)?;
+        let tools = CATALOG
+            .iter()
+            .filter(|entry| credential.actor.check_permission(&entry.tool.name).is_ok())
+            .map(|entry| entry.tool.clone())
+            .collect();
+        credential.record_usage(&self.0).await;
+        Ok(ListToolsResult::with_all_items(tools))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
@@ -90,13 +125,12 @@ impl ServerHandler for Board {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let credential = context
-            .extensions
-            .get::<Parts>()
-            .and_then(|parts| parts.extensions.get::<Credential>())
-            .ok_or_else(|| ErrorData::internal_error("Missing authentication context", None))?;
+        let credential = Credential::from_context(&context)?;
         let operation =
             find(&request.name).ok_or_else(|| ErrorData::invalid_params("Unknown tool", None))?;
+        if let Err(error) = credential.actor.check_permission(&operation.tool.name) {
+            return Ok(CallToolResult::structured_error(json!({"error":error.code})).into());
+        }
         let args = Value::Object(request.arguments.unwrap_or_default());
         if !(operation.accepts)(&args) {
             return Err(ErrorData::invalid_params(
@@ -104,9 +138,12 @@ impl ServerHandler for Board {
                 None,
             ));
         }
-        let result = crate::call(&self.0, &credential.0, &operation.tool.name, args).await;
+        let result = crate::call(&self.0, &credential.token, &operation.tool.name, args).await;
         Ok(match result {
-            Ok(value) => CallToolResult::structured(value),
+            Ok(value) => {
+                credential.record_usage(&self.0).await;
+                CallToolResult::structured(value)
+            }
             Err(Error { code, .. }) => CallToolResult::structured_error(json!({"error": code})),
         }
         .into())

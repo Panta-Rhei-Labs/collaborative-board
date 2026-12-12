@@ -91,6 +91,7 @@ async fn upload(
     let token = bearer(&headers)?;
     let object = {
         let (mut db, actor) = authenticate(&app, token).await?;
+        actor.check_permission("upload_artifact")?;
         let object = Object::load(&mut db, &actor, &id).await?;
         object.check_pending(&actor)?;
         db.commit().await?;
@@ -113,6 +114,7 @@ async fn upload(
     // Reauthorize after reading the request. Claim this key exactly once, even
     // if two servers receive simultaneous retries. Roll back on storage error.
     let (mut tx, current) = authenticate(&app, token).await?;
+    current.check_permission("upload_artifact")?;
     let current_object = Object::load(&mut tx, &current, &id).await?;
     current_object.check_pending(&current)?;
     let claim = sqlx::query(

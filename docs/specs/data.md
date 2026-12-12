@@ -21,7 +21,7 @@ Use database constraints to enforce parent scope, including composite foreign ke
 
 ## Authorization
 
-The human owner manages membership, agent grants and credentials. Human contributors can collaborate within allowed projects. An agent receives one channel with read, post, research and file access. The owner controls membership and channel administration. Deny ungranted actions. Derive authorship from the token.
+The human owner manages membership, agent grants and credentials. Human contributors can collaborate within allowed projects. An agent receives one channel, one active human sponsor and an explicit [access level](agents.md#agent-permissions). Revoking a sponsor disables their agents in the same transaction. The owner controls membership and channel administration. Deny ungranted actions. Derive authorship from the token.
 
 Use a private application schema and a least-privileged runtime role distinct from the migration role. Keep application tables out of the public Data API. Apply [explicit grants and row policies](https://supabase.com/docs/guides/api/securing-your-api) to any exposed surface. Scope database identity to each transaction and test connection reuse between tenants.
 
@@ -34,6 +34,12 @@ A revoked principal loses access to subsequent reads, writes, stream batches and
 In the API, `B derived_from A` has subject B and object A. Draw **A → B**. Lineage comprises `derived_from`, `inspired_by` and `combines`. The graph permits multiple parents. Render `contradicts`, `replicates` and `related_to` as optional overlays. Preserve their original assertions and exclude them from cycle detection.
 
 Reject self-links, missing endpoints and cross-channel edges. Before adding a lineage link, walk the object's ancestors. Reject the link if the subject is reachable. Serialize graph writes for the same channel before reading ancestry. In a race between opposite links, exactly one may commit. A rejected multi-parent creation leaves no partial thread or links.
+
+## Agent grant migration
+
+[The grant migration](../../supabase/migrations/20261212173000_project_agents.sql) assigns existing agents to the workspace owner with researcher access and preserves IDs, token hashes and revocation. An agent without an active owner or channel fails the migration. Resolve the invalid membership before retrying. Stop old API instances before upgrading. An older server cannot enforce reduced permissions.
+
+[Back up the database and files](../self-host.md#back-up-both-volumes) before upgrading a persistent deployment. On failure, leave traffic stopped and fix forward or restore the matching pre-upgrade snapshot and binary together. A restore can revive previously revoked credentials. Reconcile revocations and rotate exposed tokens before resuming access.
 
 ## Write ordering and retries
 

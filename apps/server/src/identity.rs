@@ -1,4 +1,6 @@
+mod grants;
 mod supabase;
+pub(crate) use grants::minimum_permission;
 pub(crate) use supabase::Supabase;
 
 use crate::{App, Db, Error, Result, required};
@@ -21,6 +23,8 @@ pub struct Actor {
     pub name: String,
     pub role: String,
     pub channel_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permission: Option<String>,
 }
 
 pub fn bearer(headers: &HeaderMap) -> Result<&str> {
@@ -61,7 +65,7 @@ pub async fn authenticate(
     }
     let mut tx = app.pool.begin().await?;
     let actor = sqlx::query_as(
-        "SELECT id,workspace_id,name,role,channel_id FROM principals
+        "SELECT id,workspace_id,name,role,channel_id,permission FROM principals
          WHERE token_hash=$1 AND NOT revoked AND (NOT $2 OR role='agent') FOR SHARE",
     )
     .bind(hash(token))
@@ -99,6 +103,11 @@ pub fn routes() -> Router<App> {
         .route("/v1/channels", get(channels).post(create_channel))
         .route("/v1/principals", get(principals).post(invite))
         .route("/v1/principals/{id}", delete(revoke))
+        .route("/v1/principals/{id}/rotate", post(rotate))
+}
+
+fn new_token() -> String {
+    format!("cb_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
 async fn issue(
@@ -108,16 +117,29 @@ async fn issue(
     role: &str,
     channel: Option<&str>,
     supabase: bool,
+    grant: Option<grants::Grant<'_>>,
 ) -> Result<(String, String)> {
     let id = Uuid::new_v4().to_string();
-    let secret = format!("cb_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let secret = new_token();
     let digest = if supabase && role == "member" {
         invitation_hash(&secret)
     } else {
         hash(&secret)
     };
-    sqlx::query("INSERT INTO principals(id,workspace_id,name,role,channel_id,token_hash) VALUES ($1,$2,$3,$4,$5,$6)")
-        .bind(&id).bind(workspace).bind(name).bind(role).bind(channel).bind(digest).execute(db).await?;
+    sqlx::query(
+        "INSERT INTO principals(id,workspace_id,name,role,channel_id,token_hash,sponsor_id,permission)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(&id)
+    .bind(workspace)
+    .bind(name)
+    .bind(role)
+    .bind(channel)
+    .bind(digest)
+    .bind(grant.as_ref().map(|g| g.sponsor_id))
+    .bind(grant.as_ref().map(|g| g.permission))
+    .execute(db)
+    .await?;
     Ok((id, secret))
 }
 
@@ -148,6 +170,7 @@ async fn provision(
         "owner",
         None,
         false,
+        None,
     )
     .await?;
     tx.commit().await?;
@@ -172,20 +195,49 @@ async fn invite(
     } else {
         Some(required(&input, "channel_id", 64)?)
     };
-    if role == "agent" && channel.is_none() {
-        return Err(Error::bad("channel_required"));
-    }
     if let Some(c) = channel {
         authorize(&mut tx, &actor, c).await?
     }
+    let supabase = app.supabase.is_some();
+    let grant = if role == "agent" {
+        let channel = channel.ok_or_else(|| Error::bad("channel_required"))?;
+        Some(grants::grant(&mut tx, &actor, &input, channel, supabase).await?)
+    } else {
+        if !input["sponsor_id"].is_null() || !input["permission"].is_null() {
+            return Err(Error::bad("invalid_role"));
+        }
+        None
+    };
     let (id, token) = issue(
         &mut tx,
         &actor.workspace_id,
         required(&input, "name", 100)?,
         role,
         channel,
-        app.supabase.is_some(),
+        supabase,
+        grant,
     )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id":id,"token":token})))
+}
+
+async fn rotate(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let (mut tx, actor) = authenticate(&app, bearer(&headers)?).await?;
+    owner(&actor)?;
+    let token = new_token();
+    sqlx::query(
+        "UPDATE principals SET token_hash=$3
+         WHERE workspace_id=$1 AND id=$2 AND role='agent' AND NOT revoked RETURNING id",
+    )
+    .bind(actor.workspace_id)
+    .bind(&id)
+    .bind(hash(&token))
+    .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
     Ok(Json(json!({"id":id,"token":token})))
@@ -198,16 +250,21 @@ async fn revoke(
 ) -> Result<Json<Value>> {
     let (mut db, actor) = authenticate(&app, bearer(&headers)?).await?;
     owner(&actor)?;
-    let r = sqlx::query(
-        "UPDATE principals SET revoked=true WHERE workspace_id=$1 AND id=$2 AND role<>'owner'",
+    sqlx::query(
+        "UPDATE principals SET revoked=true WHERE workspace_id=$1 AND id=$2 AND role<>'owner' RETURNING id",
     )
-    .bind(actor.workspace_id)
+    .bind(&actor.workspace_id)
+    .bind(&id)
+    .fetch_one(&mut *db)
+    .await?;
+    // A separate statement takes a fresh snapshot after any concurrent grant.
+    sqlx::query(
+        "UPDATE principals SET revoked=true WHERE workspace_id=$1 AND sponsor_id=$2 AND NOT revoked",
+    )
+    .bind(&actor.workspace_id)
     .bind(&id)
     .execute(&mut *db)
     .await?;
-    if r.rows_affected() == 0 {
-        return Err(Error::not_found());
-    }
     db.commit().await?;
     Ok(Json(json!({"id":id,"revoked":true})))
 }
@@ -219,8 +276,22 @@ async fn principals(State(app): State<App>, headers: HeaderMap) -> Result<Json<V
 }
 
 pub async fn members(db: &mut Db, actor: &Actor) -> Result<Value> {
-    let items:Vec<Actor>=sqlx::query_as("SELECT id,workspace_id,name,role,channel_id FROM principals WHERE workspace_id=$1 AND NOT revoked AND ($2::text IS NULL OR channel_id IS NULL OR channel_id=$2) ORDER BY name,id")
-        .bind(&actor.workspace_id).bind(&actor.channel_id).fetch_all(db).await?;
+    let items: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+            'id',id,'workspace_id',workspace_id,'name',name,'role',role,'channel_id',channel_id,
+            'pending',role='member' AND coalesce(token_hash LIKE 'invite:%',false))
+         || CASE WHEN role='agent' THEN jsonb_build_object(
+            'sponsor_id',sponsor_id,'permission',permission,
+            'last_seen_at',to_char(last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'))
+         ELSE '{}'::jsonb END
+         FROM principals WHERE workspace_id=$1 AND NOT revoked
+           AND ($2::text IS NULL OR channel_id IS NULL OR channel_id=$2)
+         ORDER BY name,id",
+    )
+    .bind(&actor.workspace_id)
+    .bind(&actor.channel_id)
+    .fetch_all(db)
+    .await?;
     Ok(json!({"items":items}))
 }
 

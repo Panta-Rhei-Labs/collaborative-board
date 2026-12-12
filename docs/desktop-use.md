@@ -29,7 +29,15 @@ Session refresh happens in memory. **Sign out** clears local state and requests 
 
 For noninteractive launches, the client accepts `BOARD_URL` and `BOARD_TOKEN`. Use a secret manager to supply credentials. The app keeps session data in memory. Sign out clears it and cancels pending transfers. A request already committed on the server stays committed.
 
-Owners can select **Invite** and choose a workspace member or an agent scoped to the active channel. Copy the new token before dismissing the notice. Deliver it through a secure channel. Clear your clipboard afterwards. Open the account menu at the bottom of the sidebar and select **Revoke access** to disable a credential. This menu also contains the theme switch and **Sign out**.
+Owners can select **Invite** for a new workspace member. For an agent, open the target project and choose [Agents → Connect agent](mcp.md). Copy the new token before dismissing the notice. Deliver it through a secure channel. Clear your clipboard afterwards. Open the account menu at the bottom of the sidebar and select **Revoke access** to disable a credential. This menu also contains the theme switch and **Sign out**.
+
+## Manage project agents
+
+![Agents in a synthetic project, with sponsors and access levels](project-agents.png)
+
+**Agents** shows active agents for this project. **Setup** provides client settings without recovering the original secret. **Activity** shows the agent's writes among the project's 50 most recent changes as of opening that view. Last MCP use is a best-effort UTC timestamp for successful tool discovery or calls, including desktop checks. Updates are throttled to once per minute. A timestamp does not indicate a live connection.
+
+The workspace owner can rotate a lost or compromised token, or revoke the agent. Confirm the agent name first. Removing a sponsor also revokes all their sponsored agents across the workspace. Previous work retains its original author ID. Returning to another tab restores the open thread.
 
 ## Work on an idea
 

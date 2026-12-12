@@ -1,5 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+mod agents;
+use agents::AgentPage;
 mod graph;
 mod icons;
 mod sign_in;
@@ -33,6 +35,7 @@ enum Tab {
     Ideas,
     Graph,
     Files,
+    Agents,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -92,7 +95,18 @@ enum Msg {
     Send(bool),
     Upload(Option<String>, Option<String>),
     Download(File),
+    Agents(AgentPage),
+    AgentSubmit,
+    SetupFormat(String),
+    CopyConfig(String),
+    CheckAgent(String),
+    AgentChecked(u64, api::Result<usize>),
+    AgentData(u64, api::Result<Vec<Value>>),
+    ToolQuery(String),
+    ToolOpen(String),
+    ToolFilter(String),
     CopyToken,
+    DismissError,
     Dismiss,
     Keyboard(keyboard::Event),
 }
@@ -137,6 +151,17 @@ struct Board {
     error: String,
     notice: String,
     invite: String,
+    invite_agent: String,
+    agent_page: AgentPage,
+    agent_epoch: u64,
+    agent_check: String,
+    agent_busy: bool,
+    setup_format: String,
+    agent_tools: Vec<Value>,
+    agent_activity: Vec<Value>,
+    tool_query: String,
+    tool_open: String,
+    tool_filter: String,
     form: Form,
     fields: [String; 3],
     form_revision: Option<i64>,
@@ -251,13 +276,7 @@ impl Board {
             Msg::Submit => match self.form {
                 Form::None => return Task::none(),
                 Form::Channel => ("channels".into(), json!({"name":a,"context":b})),
-                Form::Invite => {
-                    let mut payload = json!({"name":a,"role":b});
-                    if b == "agent" {
-                        payload["channel_id"] = json!(self.channel)
-                    }
-                    ("principals".into(), payload)
-                }
+                Form::Invite => ("principals".into(), json!({"name":a,"role":"member"})),
                 Form::Revoke => {
                     method = Method::DELETE;
                     (format!("principals/{a}"), json!({}))
@@ -489,6 +508,7 @@ impl Board {
                 let generation = self.generation + 1;
                 *self = Self {
                     origin: self.origin.clone(),
+                    agent_epoch: self.agent_epoch + 1,
                     provider: self.provider.clone(),
                     github_enabled: std::mem::take(&mut self.github_enabled),
                     generation,
@@ -526,6 +546,11 @@ impl Board {
                     Ok(snapshot) => {
                         self.directory = snapshot.directory;
                         self.people = snapshot.people;
+                        if !self.invite_agent.is_empty()
+                            && self.project_agent(&self.invite_agent).is_none()
+                        {
+                            self.clear_agent_token();
+                        }
                         if let Some(project) = snapshot.project {
                             self.channel = project
                                 .channel
@@ -560,6 +585,10 @@ impl Board {
                         }
                         let id = data["id"].as_str().unwrap_or("").to_owned();
                         self.notice = "Saved".into();
+                        if self.form == Form::None && self.tab == Tab::Agents {
+                            self.issued_agent(id, &data);
+                            return self.reload(false);
+                        }
                         match self.form {
                             Form::Channel => {
                                 self.form = Form::None;
@@ -592,8 +621,44 @@ impl Board {
                 }
             }
             Msg::Loaded(..) | Msg::Detail(..) | Msg::Written(..) | Msg::Poll => {}
-            Msg::Tab(tab) => self.tab = tab,
+            Msg::Agents(page) => return self.show_agents(page),
+            Msg::AgentSubmit => return self.submit_agent(),
+            Msg::SetupFormat(format) => self.setup_format = format,
+            Msg::CopyConfig(value) => {
+                self.notice = "Copied".into();
+                return iced::clipboard::write(value);
+            }
+            Msg::CheckAgent(id) => return self.check_agent(id),
+            Msg::AgentChecked(epoch, result) if epoch == self.agent_epoch => {
+                self.agent_busy = false;
+                self.agent_check = match result {
+                    Ok(count) => format!("Verified · one project · {count} tools"),
+                    Err(e) if e == api::UNAUTHORIZED => {
+                        "Token rejected. Check for rotation or revocation.".into()
+                    }
+                    Err(_) => "Verification failed. Check the server and agent access.".into(),
+                };
+            }
+            Msg::AgentData(epoch, result) if epoch == self.agent_epoch => {
+                self.agent_busy = false;
+                match result {
+                    Ok(data) if self.agent_page == AgentPage::Tools => self.agent_tools = data,
+                    Ok(data) => self.agent_activity = data,
+                    Err(e) => return self.session_error(e),
+                }
+            }
+            Msg::AgentData(..) | Msg::AgentChecked(..) => {}
+            Msg::ToolQuery(value) => self.tool_query = value,
+            Msg::ToolOpen(value) => self.tool_open = value,
+            Msg::ToolFilter(value) => self.tool_filter = value,
+            Msg::Tab(Tab::Agents) => return self.show_agents(AgentPage::Directory),
+            Msg::Tab(tab) => {
+                self.leave_agents();
+                self.tab = tab;
+            }
             Msg::Channel(id) => {
+                self.leave_agents();
+                self.invite.clear();
                 self.channel = id;
                 self.selected.clear();
                 self.reply.clear();
@@ -634,13 +699,16 @@ impl Board {
             Msg::Compose(value) => self.compose = value,
             Msg::Reply(value) => self.reply = value,
             Msg::Open(form) => {
+                if self.tab == Tab::Agents && form != Form::None {
+                    self.leave_agents();
+                    self.tab = Tab::Chat;
+                }
                 self.form = form;
                 self.form_revision = self.project.detail.as_ref().map(|d| d.revision);
                 self.fields = Default::default();
                 self.error.clear();
                 self.notice.clear();
                 self.fields[1] = match form {
-                    Form::Invite => "agent",
                     Form::Experiment => "completed",
                     Form::Link => "derived_from",
                     _ => "",
@@ -651,9 +719,13 @@ impl Board {
             Msg::Submit | Msg::Status(_) | Msg::Send(_) | Msg::Upload(..) | Msg::Download(_) => {
                 return self.submit(msg);
             }
-            Msg::CopyToken => return iced::clipboard::write(self.invite.clone()),
+            Msg::CopyToken => {
+                self.notice = "Token copied".into();
+                return iced::clipboard::write(self.invite.clone());
+            }
+            Msg::DismissError => self.error.clear(),
             Msg::Dismiss => {
-                self.invite.clear();
+                self.clear_agent_token();
                 self.notice.clear();
                 self.error.clear();
             }
@@ -680,6 +752,10 @@ impl Board {
                     }
                     _ if self.directory.actor.id.is_empty() => {}
                     Escape if self.form != Form::None => self.form = Form::None,
+                    Escape if self.tab == crate::Tab::Agents => {
+                        return self.show_agents(AgentPage::Directory);
+                    }
+                    _ if self.tab == crate::Tab::Agents => {}
                     Escape => return self.update(Msg::Select(String::new())),
                     ArrowDown | ArrowUp
                         if self.form == Form::None && !self.project.ideas.is_empty() =>

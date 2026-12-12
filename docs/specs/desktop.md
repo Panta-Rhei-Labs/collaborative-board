@@ -8,9 +8,13 @@ At 1300 × 820 and 1020 × 600 check both themes, signup, password visibility, s
 
 An expanded invitation requires a code. A failed attempt retains the code for retry. Switching identity requires re-entry or confirmation. Verify that cancelling the browser leaves the invitation unclaimed, that stale callbacks cannot reopen a session, and that successful sign-in returns to the same workspace. A second attempt must be able to reuse port 3311 after cancellation.
 
+## Agent acceptance
+
+Check the [Agents tab](../desktop-use.md#manage-project-agents) in both themes at both window sizes. Start with a thread open, create a read-only agent, test the credential and confirm that switching tabs discards the token and restores the thread. Search the catalog for `get_context`, inspect its arguments, rotate the credential and revoke it. Never capture a fresh token in screenshots or logs.
+
 ## Interaction
 
-Use a left rail for projects and participants, a center pane for Chat, Ideas, Graph and Files, and a collapsible right inspector. Keep the selected channel and idea stable across views. Keyboard users must be able to select an idea, open its thread and return without losing position.
+Use a left rail for projects and participants, a center pane for Chat, Ideas, Graph, Files and Agents, and a collapsible right inspector. Keep the selected channel and idea stable across views. Keyboard users must be able to select an idea, open its thread and return without losing position.
 
 - **Chat** shows channel posts and idea roots. Replies stay in the thread. Label agent authors distinctly.
 - **Ideas** filters by owner, status and update time. Selecting a row opens the same inspector as selecting its graph node.
