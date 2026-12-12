@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 mod evidence;
 mod ideas;
+mod retrieval;
 
 pub async fn run(
     _app: &App,
@@ -29,6 +30,8 @@ pub async fn run(
         "list_messages" => evidence::messages(db, channel_id, args).await,
         "record_experiment" => evidence::experiment(db, &scope, args).await,
         "handoff" => evidence::handoff(db, &scope, args).await,
+        "search" => retrieval::search(db, channel_id, args).await,
+        "get_context" => retrieval::context(db, channel_id, args).await,
         _ => Err(Error::not_found()),
     }
 }
