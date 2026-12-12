@@ -30,6 +30,15 @@ impl Default for StatusPicker {
     }
 }
 
+fn measurement(metric: &serde_json::Value) -> String {
+    let name = metric["name"].as_str().unwrap_or("Metric");
+    let unit = metric["unit"].as_str().unwrap_or("");
+    let value = metric["value"].to_string();
+    let value = value.strip_suffix(".0").unwrap_or(&value);
+    let separator = if matches!(unit, "%" | "") { "" } else { " " };
+    format!("{value}{separator}{unit} {name}")
+}
+
 fn link_row<'a>(name: &'a str, id: &str) -> El<'a> {
     button(
         row![
@@ -173,11 +182,7 @@ impl Board {
         for run in &idea.experiments {
             let mut result = column![text(&run.summary).font(BOLD).size(17)].spacing(6);
             for metric in &run.metrics {
-                let name = metric["name"].as_str().unwrap_or("Metric");
-                let unit = metric["unit"].as_str().unwrap_or("");
-                let value = metric["value"].to_string();
-                let value = value.strip_suffix(".0").unwrap_or(&value);
-                let measurement = format!("{value}{unit} {name}");
+                let measurement = measurement(metric);
                 if measurement != run.summary {
                     result = result.push(text(measurement).font(Font::MONOSPACE).size(13));
                 }
@@ -231,6 +236,19 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measurement_distinguishes_numbers_from_custom_units() {
+        use serde_json::json;
+        for (unit, expected) in [
+            ("%", "80% retention"),
+            ("percent", "80 percent retention"),
+            ("10^6 tokens", "80 10^6 tokens retention"),
+        ] {
+            let metric = json!({"value":80.0,"name":"retention","unit":unit});
+            assert_eq!(measurement(&metric), expected);
+        }
+    }
 
     #[test]
     fn relationship_headings_follow_the_selected_end_of_a_link() {
