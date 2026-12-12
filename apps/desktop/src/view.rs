@@ -1,3 +1,6 @@
+mod agent_setup;
+mod agent_tools;
+mod agents;
 mod auth;
 mod meadow;
 use meadow::Meadow;
@@ -107,7 +110,9 @@ impl Board {
             body = body
                 .push(rule::vertical(1).style(style::divider))
                 .push(self.form_view());
-        } else if let Some(idea) = &self.project.detail {
+        } else if self.tab != Tab::Agents
+            && let Some(idea) = &self.project.detail
+        {
             body = body
                 .push(rule::vertical(1).style(style::divider))
                 .push(self.inspector(idea));
@@ -117,7 +122,7 @@ impl Board {
             .align_y(Vertical::Center)
             .spacing(10)
             .padding([6, 16]);
-        if !self.invite.is_empty() {
+        if !self.invite.is_empty() && self.invite_agent.is_empty() {
             notice = notice
                 .push(text("Token created. Copy before dismissing.").size(14))
                 .push(action("Copy token", Msg::CopyToken, true));
@@ -155,18 +160,25 @@ impl Board {
             }
             return container(empty).center(Fill).into();
         };
+        let compact =
+            self.form != Form::None || (self.tab != Tab::Agents && self.project.detail.is_some());
         let tabs = row([
             ("Chat", Tab::Chat, Icon::Chat),
             ("Ideas", Tab::Ideas, Icon::Ideas),
             ("Graph", Tab::Graph, Icon::Graph),
             ("Files", Tab::Files, Icon::Files),
+            ("Agents", Tab::Agents, Icon::Invite),
         ]
         .into_iter()
         .map(|(name, tab, kind)| {
             let active = self.tab == tab;
             let link = button(
                 row![
-                    icon(kind),
+                    if tab == Tab::Agents {
+                        avatar("agent", 16.)
+                    } else {
+                        icon(kind)
+                    },
                     text(name)
                         .size(14)
                         .font(if active { BOLD } else { Font::DEFAULT })
@@ -187,7 +199,7 @@ impl Board {
             });
             column![link, underline].width(iced::Shrink).into()
         }))
-        .spacing(14);
+        .spacing(if compact { 5 } else { 14 });
         let head = column![
             row![
                 title(&channel.name).width(Fill),
@@ -201,7 +213,11 @@ impl Board {
             row![
                 tabs,
                 space().width(Fill),
-                tool(Icon::Refresh, "Refresh", Msg::Reload)
+                if compact {
+                    tool(Icon::Refresh, "", Msg::Reload).padding(4)
+                } else {
+                    tool(Icon::Refresh, "Refresh", Msg::Reload)
+                }
             ]
             .align_y(Vertical::Center),
         ]
@@ -240,6 +256,7 @@ impl Board {
                 column![graph, container(controls).style(style::rail)].into()
             }
             Tab::Files => self.files(),
+            Tab::Agents => self.agents(),
         };
         column![head, rule::horizontal(1), body]
             .width(Fill)
@@ -531,12 +548,21 @@ impl Board {
             }
             Form::Invite => {
                 form = form
-                    .push(title("Invite to workspace"))
+                    .push(title("Invite a member"))
                     .push(input(0, "Display name"))
-                    .push(row![
-                        action("Channel agent", Msg::Field(1, "agent".into()), b == "agent"),
-                        action("Member", Msg::Field(1, "member".into()), b == "member")
-                    ])
+                    .push(
+                        text("Members can work across the workspace.")
+                            .size(14)
+                            .style(style::muted),
+                    )
+                    .push(
+                        action(
+                            "Connect a project agent",
+                            Msg::Agents(crate::AgentPage::Create),
+                            false,
+                        )
+                        .style(Button::Outlined.style()),
+                    )
             }
             Form::Handoff | Form::Revoke => {
                 let handoff = self.form == Form::Handoff;
@@ -547,9 +573,9 @@ impl Board {
                         .push(input(2, "Suggested next action"))
                         .push(text("Includes the idea and latest experiment as sources.").size(14));
                 } else {
-                    form = form
-                        .push(title("Revoke access"))
-                        .push(text("This will disable the selected credential.").size(14));
+                    form = form.push(title("Revoke access")).push(
+                        text("Removing a member also revokes the agents they sponsor.").size(14),
+                    );
                 }
                 for person in self.people.iter().filter(|p| {
                     p.id != self.directory.actor.id
@@ -597,7 +623,7 @@ impl Board {
         }
         let confirm = match self.form {
             Form::Revoke => "Revoke access",
-            Form::Invite if self.provider.is_some() && b == "member" => "Create member invitation",
+            Form::Invite if self.provider.is_some() => "Create member invitation",
             Form::Invite => "Create access token",
             Form::Handoff => "Hand off",
             _ => "Save",
