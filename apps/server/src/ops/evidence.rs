@@ -144,15 +144,23 @@ pub(super) async fn handoff(db: &mut Db, scope: &Scope<'_>, args: &Value) -> Res
     let next_action = required(args, "next_action", 2048)?;
     let source_ids = sources(args)?;
     check_idea(db, scope.channel, idea).await?;
+    // Revocation locks the sponsor before its agents. A sponsored agent
+    // already holds its own row, so it must not wait on the reverse order.
     sqlx::query(
         "SELECT id FROM principals WHERE id=$1 AND workspace_id=$2 AND NOT revoked
-         AND (channel_id IS NULL OR channel_id=$3) FOR SHARE",
+         AND (channel_id IS NULL OR channel_id=$3) FOR SHARE NOWAIT",
     )
     .bind(recipient)
     .bind(&scope.actor.workspace_id)
     .bind(scope.channel)
     .fetch_optional(&mut *db)
-    .await?
+    .await
+    .map_err(|err| match &err {
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("55P03") => {
+            Error::conflict("recipient_busy")
+        }
+        _ => err.into(),
+    })?
     .ok_or_else(Error::not_found)?;
     validate_sources(db, scope.channel, &source_ids).await?;
     let record = sqlx::query_scalar(

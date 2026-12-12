@@ -64,6 +64,7 @@ Normalize both adapters to one command. Share the receipt across transports. Rec
 | Member lacks permission | 403 | forbidden | Request access |
 | Missing or out-of-scope resource | 404 | not_found | Refresh visible resources |
 | Reused key with changed input | 409 | key_conflict | Inspect the prior result |
+| Handoff recipient locked by a concurrent change | 409 | `recipient_busy` | Refresh recipients and retry with the same key if still active |
 | Stale revision | 409 | stale_revision | Read current state before editing |
 | Invalid lineage | 422 | lineage_cycle | Revise the proposed edge |
 | Expired cursor | 410 | resync_required | Fetch a snapshot with its high-water cursor |

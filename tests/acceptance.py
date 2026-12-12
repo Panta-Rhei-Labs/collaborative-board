@@ -579,7 +579,36 @@ class Collaboration(Board):
         current.api(f"/channels/{second}/messages", status=(404,))
         self.assert_unauthorized(previous, agent.headers)
 
-        self.owner.api(f"/principals/{sponsor}", method="DELETE")
+        # A handoff back to the sponsor must not prevent revoking the grant.
+        _, researcher = self.owner.agent(self.channel, "Researcher", sponsor_id=sponsor)
+        idea = researcher.api(
+            self.path + "/ideas", {"title": "Race", "hypothesis": "Can we reproduce?"}
+        )
+        start = threading.Barrier(2)
+
+        def handoff() -> dict:
+            start.wait()
+            return researcher.api(
+                f"/ideas/{idea['id']}/handoffs",
+                {
+                    "recipient_id": sponsor,
+                    "expected_revision": idea["revision"],
+                    "question": "Repeat?",
+                    "next_action": "Check baseline",
+                    "source_ids": [message["id"]],
+                },
+                status=(200, 201, 401, 404, 409),
+            )
+
+        with ThreadPoolExecutor() as pool:
+            result = pool.submit(handoff)
+            start.wait()
+            self.owner.api(f"/principals/{sponsor}", method="DELETE")
+            self.assertIn(
+                result.result().get("error"),
+                (None, "unauthenticated", "not_found", "recipient_busy"),
+            )
+        researcher.api("/channels", status=(401,))
         self.assert_unauthorized(current, rotated.headers)
         self.owner.api(rotate, {}, status=(404,))
         self.owner.api("/principals", sponsored, status=(404,))
