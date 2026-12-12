@@ -16,16 +16,18 @@ A graphical session is required. Linux supports X11 and Wayland. Native file dia
 
 For noninteractive launches, the client accepts `BOARD_URL` and `BOARD_TOKEN`. Use a secret manager to supply credentials. The app keeps session data in memory. Sign out clears it and cancels pending transfers. A request already committed on the server stays committed.
 
-Owners can select **Invite** and choose a workspace member or an agent scoped to the active channel. Copy the new token before dismissing the notice. Deliver it through a secure channel. Clear your clipboard afterwards. Select **Revoke** to disable a credential.
+Owners can select **Invite** and choose a workspace member or an agent scoped to the active channel. Copy the new token before dismissing the notice. Deliver it through a secure channel. Clear your clipboard afterwards. Open the account menu at the bottom of the sidebar and select **Revoke access** to disable a credential. This menu also contains the theme switch and **Sign out**.
 
 ## Work on an idea
 
 1. Post general discussion in **Chat**. Use **New idea** for a titled hypothesis.
 2. Select the idea in **Chat**, **Ideas** or **Graph**. The inspector opens its discussion, status, evidence and relationships.
-3. Use **+ Child** to derive an idea. Use **Link** to add an existing source. Solid arrows point from ancestors to descendants. **Evidence** toggles other relationships. Drag the background to pan and scroll to zoom.
-4. Select **+ Record** to save a completed or failed trial summary. Agents can also supply structured metrics through the API. Use **+ Attach run file** to associate an output with a trial.
+3. Use **Child** to derive an idea. Use **Link** to add an existing source. Solid arrows point from ancestors to descendants. **Evidence** toggles other relationships. Drag the background to pan and scroll to zoom.
+4. Select **+ Record** to save a completed or failed trial summary. Agents can also supply structured metrics through the API. Use **Attach run file** to associate an output with a trial.
 5. Use **Hand off** to assign a participant an open question and next action. The handoff includes the current idea and latest experiment as sources.
-6. Use **Files** for shared project uploads or **+ Upload** in an idea for thread-specific evidence. The desktop accepts files up to 16 MiB. Choose a new destination when saving. The client verifies the digest before writing and never overwrites existing files.
+6. Use **Files** for shared project uploads or **Upload** in an idea for thread-specific evidence. The desktop accepts files up to 16 MiB. Choose a new destination when saving. The client verifies the digest before writing and never overwrites existing files.
+
+Select the status next to the owner to change it. Type to filter the choices, use the arrow keys to highlight one and press Enter to apply it. Escape dismisses the dropdown.
 
 Outside a text field, use the up and down arrows to cycle through ideas. Escape closes the form or inspector. Tab and Shift+Tab move between fields.
 

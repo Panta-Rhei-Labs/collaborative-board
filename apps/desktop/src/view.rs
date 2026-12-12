@@ -1,16 +1,23 @@
+mod sidebar;
+mod style;
+mod thread;
+pub(crate) use thread::StatusPicker;
+
+use crate::icons::{Icon, avatar, icon};
 use crate::{Board, Form, Msg, Tab, graph::Graph};
 use collaborative_board_desktop::api::{File, Idea, Post};
 use iced::{
-    Background, Border, Color, Element, Fill, Font, Theme,
+    Color, Element, Fill, Font, Theme,
     alignment::Vertical,
     font,
     theme::Palette,
     widget::{
-        Row, Text, button, canvas, column, container, row, rule, scrollable, space, text,
-        text_input,
+        Text, button, canvas, column, container, row, rule, scrollable, space, text, text_input,
     },
 };
+use style::Button;
 
+const THREAD_WIDTH: u32 = 326;
 type El<'a> = Element<'a, Msg>;
 const SERIF: Font = Font {
     family: font::Family::Serif,
@@ -22,7 +29,10 @@ const BOLD: Font = Font {
     ..Font::DEFAULT
 };
 fn label<'a>(s: impl Into<String>) -> Text<'a> {
-    text(s.into()).font(Font::MONOSPACE).size(12)
+    text(s.into())
+        .font(Font::MONOSPACE)
+        .size(12)
+        .style(style::muted)
 }
 fn title<'a>(s: &'a str) -> Text<'a> {
     text(s).font(SERIF).size(25)
@@ -31,34 +41,27 @@ fn action<'a>(s: impl Into<String>, msg: Msg, active: bool) -> button::Button<'a
     button(text(s.into()).size(14))
         .on_press(msg)
         .padding([7, 10])
-        .style(move |theme: &Theme, status| {
-            let p = theme.palette();
-            let selected = active || matches!(status, button::Status::Pressed);
-            let hover = matches!(status, button::Status::Hovered);
-            button::Style {
-                background: if selected {
-                    Some(p.text.into())
-                } else if hover {
-                    Some(Color { a: 0.1, ..p.text }.into())
-                } else {
-                    None
-                },
-                text_color: if selected { p.background } else { p.text },
-                border: Border::default(),
-                ..Default::default()
+        .style(
+            if active {
+                Button::Primary
+            } else {
+                Button::Ghost
             }
-        })
+            .style(),
+        )
 }
-fn faint(theme: &Theme) -> container::Style {
-    let fill = Color {
-        a: 0.045,
-        ..theme.palette().text
-    };
-    container::Style {
-        background: Some(Background::Color(fill)),
-        ..Default::default()
-    }
+
+fn tool<'a>(kind: Icon, name: &'static str, msg: Msg) -> button::Button<'a, Msg> {
+    button(
+        row![icon(kind), text(name).size(13)]
+            .spacing(6)
+            .align_y(Vertical::Center),
+    )
+    .on_press(msg)
+    .padding([7, 8])
+    .style(Button::Ghost.style())
 }
+
 fn clip(s: &str, max: usize) -> String {
     let mut t = s.chars().take(max).collect::<String>();
     if t.len() < s.len() {
@@ -70,9 +73,9 @@ fn clip(s: &str, max: usize) -> String {
 impl Board {
     pub fn theme(&self) -> Theme {
         let (background, ink) = if self.dark {
-            (iced::color!(0x0f0f0f), iced::color!(0xf5f5f5))
+            (iced::color!(0x222222), iced::color!(0xf2f2f2))
         } else {
-            (Color::WHITE, iced::color!(0x151515))
+            (Color::WHITE, iced::color!(0x1b1b1b))
         };
         Theme::custom(
             "Paper",
@@ -91,46 +94,45 @@ impl Board {
         if self.directory.actor.id.is_empty() {
             return self.login();
         }
-        let mut body = row![self.sidebar(), rule::vertical(1), self.center()].height(Fill);
+        let mut body = row![
+            self.sidebar(),
+            rule::vertical(1).style(style::divider),
+            self.center()
+        ]
+        .height(Fill);
         if self.form != Form::None {
-            body = body.push(rule::vertical(1)).push(self.form_view());
+            body = body
+                .push(rule::vertical(1).style(style::divider))
+                .push(self.form_view());
         } else if let Some(idea) = &self.project.detail {
-            body = body.push(rule::vertical(1)).push(self.inspector(idea));
+            body = body
+                .push(rule::vertical(1).style(style::divider))
+                .push(self.inspector(idea));
         }
-        let status = if self.saving {
-            "Saving..."
-        } else if self.loading {
-            "Syncing..."
-        } else if !self.error.is_empty() {
-            "Attention"
-        } else {
-            "Connected"
-        };
-        let mut footer = row![label(status), space().width(Fill)]
+        let mut screen = column![self.with_account(body.into())];
+        let mut notice = row![]
             .align_y(Vertical::Center)
-            .spacing(12);
+            .spacing(10)
+            .padding([6, 16]);
         if !self.invite.is_empty() {
-            footer = footer
-                .push(label("Token created. Copy before dismissing."))
-                .push(action("Copy token", Msg::CopyToken, true))
-                .push(action("Dismiss", Msg::Dismiss, false));
+            notice = notice
+                .push(text("Token created. Copy before dismissing.").size(14))
+                .push(action("Copy token", Msg::CopyToken, true));
         } else if !self.error.is_empty() {
-            footer = footer.push(text(&self.error).size(13)).push(action(
-                "Dismiss",
-                Msg::Dismiss,
-                false,
+            notice = notice.push(text(&self.error).size(14)).push(tool(
+                Icon::Refresh,
+                "Refresh",
+                Msg::Reload,
             ));
         } else {
-            footer = footer.push(label(&self.notice))
+            return screen.into();
         }
-        footer = footer
-            .push(action("Refresh", Msg::Reload, false))
-            .push(action(
-                if self.dark { "Light" } else { "Dark" },
-                Msg::Theme,
-                false,
-            ));
-        column![body, rule::horizontal(1), footer.padding([4, 16])].into()
+        screen = screen.push(rule::horizontal(1)).push(notice.push(action(
+            "Dismiss",
+            Msg::Dismiss,
+            false,
+        )));
+        screen.into()
     }
 
     fn login(&self) -> El<'_> {
@@ -148,13 +150,15 @@ impl Board {
             label("SERVER"),
             text_input("https://board.example.org", &self.origin)
                 .on_input(Msg::Origin)
-                .padding(10),
+                .padding(10)
+                .style(style::input),
             label("ACCESS TOKEN"),
             text_input("Paste your member or owner token", &self.token)
                 .secure(true)
                 .on_input(Msg::Token)
                 .on_submit(Msg::Connect)
-                .padding(10),
+                .padding(10)
+                .style(style::input),
             action(
                 if self.loading {
                     "Connecting..."
@@ -170,61 +174,11 @@ impl Board {
         if !self.error.is_empty() {
             panel = panel.push(text(&self.error).size(14));
         }
-        container(panel).center(Fill).into()
-    }
-
-    fn sidebar(&self) -> El<'_> {
-        let mut list = column![label("PROJECTS")].spacing(5);
-        for channel in &self.directory.items {
-            list = list.push(
-                action(
-                    format!("#  {}", clip(&channel.name, 18)),
-                    Msg::Channel(channel.id.clone()),
-                    self.channel == channel.id,
-                )
-                .width(Fill),
-            );
-        }
-        let owner = self.directory.actor.role == "owner";
-        if owner {
-            list = list.push(action("+ New channel", Msg::Open(Form::Channel), false));
-        }
-        list = list.push(space().height(16)).push(label("PEOPLE & AGENTS"));
-        for person in &self.people {
-            let mark = if person.role == "agent" { "[A]" } else { "[H]" };
-            list = list.push(
-                row![label(mark), text(clip(&person.name, 17)).size(14)]
-                    .spacing(9)
-                    .padding([4, 0]),
-            );
-        }
-        if owner && self.project.channel.is_some() {
-            list = list.push(row![
-                action("+ Invite", Msg::Open(Form::Invite), false),
-                action("Revoke", Msg::Open(Form::Revoke), false)
-            ]);
-        }
-        let rail = column![
-            column![
-                canvas(Landscape).width(Fill).height(52),
-                text("Collaborative Board").font(SERIF).size(16)
-            ]
-            .spacing(8),
-            rule::horizontal(1),
-            scrollable(list).height(Fill),
-            rule::horizontal(1),
-            column![
-                label(self.directory.actor.role.to_uppercase()),
-                text(clip(&self.directory.actor.name, 22)).font(BOLD),
-                action("Sign out", Msg::SignOut, false)
-            ]
-            .spacing(4)
-        ]
-        .spacing(16)
-        .padding(16)
-        .height(Fill)
-        .width(222);
-        container(rail).style(faint).into()
+        let card = container(panel).padding(24).style(style::panel);
+        container(style::raised(card))
+            .center(Fill)
+            .style(style::rail)
+            .into()
     }
 
     fn center(&self) -> El<'_> {
@@ -244,26 +198,58 @@ impl Board {
             }
             return container(empty).center(Fill).into();
         };
+        let tabs = row([
+            ("Chat", Tab::Chat, Icon::Chat),
+            ("Ideas", Tab::Ideas, Icon::Ideas),
+            ("Graph", Tab::Graph, Icon::Graph),
+            ("Files", Tab::Files, Icon::Files),
+        ]
+        .into_iter()
+        .map(|(name, tab, kind)| {
+            let active = self.tab == tab;
+            let link = button(
+                row![
+                    icon(kind),
+                    text(name)
+                        .size(14)
+                        .font(if active { BOLD } else { Font::DEFAULT })
+                ]
+                .spacing(6)
+                .align_y(Vertical::Center),
+            )
+            .on_press(Msg::Tab(tab))
+            .padding([9, 5])
+            .style(Button::Ghost.style());
+            let underline = rule::horizontal(2).style(move |theme: &Theme| rule::Style {
+                color: if active {
+                    theme.palette().text
+                } else {
+                    Color::TRANSPARENT
+                },
+                ..rule::default(theme)
+            });
+            column![link, underline].width(iced::Shrink).into()
+        }))
+        .spacing(14);
         let head = column![
             row![
-                title(&channel.name),
-                space().width(Fill),
+                title(&channel.name).width(Fill),
                 action("+ New idea", Msg::Open(Form::Idea), true)
             ]
+            .spacing(8)
             .align_y(Vertical::Center),
-            text(clip(&channel.context, 160)).size(14),
-            row([
-                ("Chat", Tab::Chat),
-                ("Ideas", Tab::Ideas),
-                ("Graph", Tab::Graph),
-                ("Files", Tab::Files)
+            text(clip(&channel.context, 160))
+                .size(14)
+                .style(style::muted),
+            row![
+                tabs,
+                space().width(Fill),
+                tool(Icon::Refresh, "Refresh", Msg::Reload)
             ]
-            .into_iter()
-            .map(|(name, tab)| action(name, Msg::Tab(tab), self.tab == tab).into()))
-            .spacing(6)
+            .align_y(Vertical::Center),
         ]
-        .padding(18)
-        .spacing(10);
+        .spacing(7)
+        .padding(iced::padding::horizontal(19).top(16));
         let body = match self.tab {
             Tab::Chat => self.chat(),
             Tab::Ideas => self.ideas(),
@@ -275,17 +261,26 @@ impl Board {
                 } else {
                     canvas(Graph(self)).width(Fill).height(Fill).into()
                 };
-                column![
-                    row![
-                        label("Drag to pan · Scroll to zoom"),
-                        space().width(Fill),
-                        action("Evidence", Msg::ToggleOverlay, self.evidence)
-                    ]
-                    .align_y(Vertical::Center)
-                    .padding([5, 16]),
-                    graph
+                let evidence = tool(
+                    Icon::Layers,
+                    if self.evidence {
+                        "Hide evidence"
+                    } else {
+                        "Evidence"
+                    },
+                    Msg::ToggleOverlay,
+                )
+                .style(Button::Outlined.style());
+                let controls = row![
+                    evidence,
+                    space().width(Fill),
+                    text("Drag to pan · Scroll to zoom")
+                        .size(12)
+                        .style(style::muted)
                 ]
-                .into()
+                .align_y(Vertical::Center)
+                .padding([8, 14]);
+                column![graph, container(controls).style(style::rail)].into()
             }
             Tab::Files => self.files(),
         };
@@ -314,11 +309,7 @@ impl Board {
                 .push(rule::horizontal(1))
                 .push(label("RECENT IDEAS"));
             for idea in self.project.ideas.iter().take(4) {
-                history = history.push(action(
-                    format!("→  {}", idea.title),
-                    Msg::Select(idea.id.clone()),
-                    idea.id == self.selected,
-                ))
+                history = history.push(self.idea_button(idea))
             }
         }
         column![
@@ -330,14 +321,9 @@ impl Board {
     }
 
     fn post<'a>(&'a self, post: &'a Post) -> El<'a> {
-        let marker = match self.people.iter().find(|p| p.id == post.actor_id) {
-            Some(person) if person.role == "agent" => "[A]",
-            Some(_) => "[H]",
-            None => "[?]",
-        };
         column![
             row![
-                label(marker),
+                self.avatar_for(&post.actor_id),
                 text(self.person(&post.actor_id)).font(BOLD).size(14),
                 space().width(Fill),
                 label(
@@ -356,19 +342,73 @@ impl Board {
         .into()
     }
 
+    fn avatar_for(&self, id: &str) -> El<'static> {
+        avatar(
+            self.people
+                .iter()
+                .find(|p| p.id == id)
+                .map_or("unknown", |p| p.role.as_str()),
+            21.,
+        )
+    }
+
     fn composer(&self, reply: bool) -> El<'_> {
         let editor = if reply {
             text_input("Reply in thread", &self.reply).on_input(Msg::Reply)
         } else {
             text_input("Post to this channel", &self.compose).on_input(Msg::Compose)
         };
-        row![
-            editor.padding(9).size(15).on_submit(Msg::Send(reply)),
-            action("Send", Msg::Send(reply), true)
+        let value = if reply { &self.reply } else { &self.compose };
+        let send = (!value.trim().is_empty() && !self.saving).then_some(Msg::Send(reply));
+        let editor = editor
+            .padding(6)
+            .size(15)
+            .on_submit_maybe(send.clone())
+            .style(|theme, status| {
+                let mut input = style::input(theme, status);
+                if !matches!(status, text_input::Status::Focused { .. }) {
+                    input.border.width = 0.;
+                }
+                input
+            });
+        let composer = row![
+            editor,
+            button(icon(Icon::Send))
+                .on_press_maybe(send)
+                .padding(7)
+                .style(Button::Primary.style())
         ]
+        .spacing(6)
+        .align_y(Vertical::Center);
+        container(style::raised(
+            container(composer).padding(7).style(style::panel),
+        ))
         .padding(14)
-        .spacing(8)
-        .align_y(Vertical::Center)
+        .into()
+    }
+
+    fn idea_button<'a>(&self, idea: &'a Idea) -> El<'a> {
+        let selected = idea.id == self.selected;
+        button(
+            row![
+                icon(Icon::status(&idea.status)),
+                text(&idea.title).size(15).font(BOLD).width(Fill),
+                icon(Icon::Right)
+            ]
+            .spacing(8)
+            .align_y(Vertical::Center),
+        )
+        .on_press(Msg::Select(idea.id.clone()))
+        .padding([7, 8])
+        .width(Fill)
+        .style(
+            if selected {
+                Button::Outlined
+            } else {
+                Button::Ghost
+            }
+            .style(),
+        )
         .into()
     }
 
@@ -377,6 +417,7 @@ impl Board {
             text_input("Filter by title, status or owner", &self.query)
                 .on_input(Msg::Search)
                 .padding(9)
+                .style(style::input)
         ]
         .padding(18)
         .spacing(12);
@@ -401,12 +442,7 @@ impl Board {
                         space().width(Fill),
                         label(clip(owner, 18))
                     ],
-                    action(
-                        &idea.title,
-                        Msg::Select(idea.id.clone()),
-                        idea.id == self.selected
-                    )
-                    .width(Fill),
+                    self.idea_button(idea),
                     text(clip(&idea.hypothesis, 150)).size(14),
                     rule::horizontal(1)
                 ]
@@ -486,146 +522,13 @@ impl Board {
         .into()
     }
 
-    fn inspector<'a>(&'a self, idea: &'a Idea) -> El<'a> {
-        let mut content = column![
-            row![
-                label("IDEA THREAD"),
-                space().width(Fill),
-                action("Close", Msg::Select(String::new()), false)
-            ]
-            .align_y(Vertical::Center),
-            title(&idea.title),
-            label(format!(
-                "{} · {}",
-                idea.status.to_uppercase(),
-                self.person(&idea.owner_id)
-            )),
-            text(&idea.hypothesis).size(15),
-            row![
-                action("+ Child", Msg::Open(Form::Child), true),
-                action("Link", Msg::Open(Form::Link), false),
-                action("Hand off", Msg::Open(Form::Handoff), false)
-            ]
-            .spacing(8),
-            rule::horizontal(1),
-            label("STATUS"),
-        ]
-        .padding(16)
-        .spacing(10)
-        .width(Fill);
-        for slice in [
-            "proposed",
-            "in_progress",
-            "validated",
-            "rejected",
-            "inconclusive",
-        ]
-        .chunks(3)
-        {
-            let mut buttons = Row::new().spacing(3);
-            for &state in slice {
-                buttons = buttons.push(action(
-                    state.replace('_', " "),
-                    Msg::Status(state.into()),
-                    state == idea.status,
-                ));
-            }
-            content = content.push(buttons)
-        }
-        for link in &idea.links {
-            let target = self
-                .project
-                .ideas
-                .iter()
-                .find(|i| i.id == link.object_id)
-                .map_or("Open source", |i| &i.title);
-            content = content
-                .push(label(link.relation.replace('_', " ")))
-                .push(action(target, Msg::Select(link.object_id.clone()), false));
-        }
-        for other in &self.project.ideas {
-            for link in other.links.iter().filter(|l| l.object_id == idea.id) {
-                content = content.push(action(
-                    format!("{}  ·  {}", other.title, link.relation.replace('_', " ")),
-                    Msg::Select(other.id.clone()),
-                    false,
-                ));
-            }
-        }
-        if idea.next_offset.is_some() {
-            content = content.push(label(
-                "Recent handoffs, experiments and replies. Older pages are available via the API.",
-            ));
-        }
-        for handoff in &idea.handoffs {
-            content = content
-                .push(rule::horizontal(1))
-                .push(label(format!(
-                    "HANDOFF TO {}",
-                    self.person(&handoff.recipient_id)
-                )))
-                .push(text(&handoff.question))
-                .push(text(&handoff.next_action));
-        }
-        content = content.push(rule::horizontal(1)).push(
-            row![
-                label("EXPERIMENTS"),
-                space().width(Fill),
-                action("+ Record", Msg::Open(Form::Experiment), false)
-            ]
-            .align_y(Vertical::Center),
-        );
-        for run in &idea.experiments {
-            content = content
-                .push(label(format!("{} · {}", clip(&run.id, 8), run.outcome)))
-                .push(text(&run.summary).size(15));
-            for metric in &run.metrics {
-                content = content.push(label(format!(
-                    "{}   {} {}",
-                    metric["name"].as_str().unwrap_or("Metric"),
-                    metric["value"],
-                    metric["unit"].as_str().unwrap_or("")
-                )));
-            }
-            content = content.push(action(
-                "+ Attach run file",
-                Msg::Upload(Some(idea.id.clone()), Some(run.id.clone())),
-                false,
-            ))
-        }
-        content = content.push(rule::horizontal(1)).push(
-            row![
-                label("ARTIFACTS"),
-                space().width(Fill),
-                action("+ Upload", Msg::Upload(Some(idea.id.clone()), None), false)
-            ]
-            .align_y(Vertical::Center),
-        );
-        if idea.more_files {
-            content = content.push(label("Latest 100 files for this idea."));
-        }
-        for file in &idea.files {
-            content = content.push(self.file(file))
-        }
-        content = content.push(rule::horizontal(1)).push(label("REPLIES"));
-        for post in &idea.messages {
-            content = content.push(self.post(post));
-        }
-        column![
-            scrollable(content).height(Fill),
-            rule::horizontal(1),
-            self.composer(true)
-        ]
-        .width(358)
-        .into()
-    }
-
     fn form_view(&self) -> El<'_> {
         let [a, b, c] = &self.fields;
         let input = |index: usize, placeholder: &'static str| {
             text_input(placeholder, &self.fields[index])
                 .on_input(move |value| Msg::Field(index, value))
                 .padding(9)
+                .style(style::input)
                 .size(14)
         };
         let mut form = column![
@@ -745,7 +648,7 @@ impl Board {
         if ready {
             form = form.push(action(confirm, Msg::Submit, true));
         }
-        scrollable(form).width(358).height(Fill).into()
+        scrollable(form).width(THREAD_WIDTH).height(Fill).into()
     }
 }
 
@@ -790,7 +693,12 @@ impl canvas::Program<Msg> for Landscape {
                 layers[shade].push(iced::Point::new(u * unit, v * unit));
             }
         }
-        for (layer, alpha) in layers.into_iter().zip([0.045, 0.33, 0.7, 0.95]) {
+        let shades = if theme.extended_palette().is_dark {
+            [0.07, 0.28, 0.47, 0.72]
+        } else {
+            [0.045, 0.33, 0.7, 0.95]
+        };
+        for (layer, alpha) in layers.into_iter().zip(shades) {
             let pixels = canvas::Path::new(|path| {
                 for point in layer {
                     path.rectangle(point, iced::Size::new(unit, unit))

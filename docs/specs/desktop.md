@@ -1,6 +1,6 @@
 # Desktop trial
 
-Decide whether [Iced](https://github.com/iced-rs/iced) and a custom graph canvas can meet the desktop workload on Linux, macOS and Windows. The [current library](../../apps/desktop/src/lib.rs) computes direct neighbors. Rendering, windowing and caching remain open.
+Decide whether [Iced](https://github.com/iced-rs/iced) and a custom graph canvas can meet the desktop workload on Linux, macOS and Windows. The [native desktop](../../apps/desktop/src/main.rs) uses Iced and tiny-skia. The [graph](../../apps/desktop/src/graph.rs) caches its background and cards separately from selection, hover and author details.
 
 ## Interaction
 
@@ -14,14 +14,16 @@ Use a left rail for projects and participants, a center pane for Chat, Ideas, Gr
 
 ## Visual language
 
-Follow the [Panta Rhei Labs reference](https://github.com/Panta-Rhei-Labs/panta-rhei-labs.github.io/blob/b8d6df4/src/styles/site.css). Use grayscale pixel art for avatars and small marks. Use sharp corners, thin rules and orthogonal connectors. Pair status symbols with text and show visible keyboard focus.
+Follow the [Panta Rhei Labs reference](https://github.com/Panta-Rhei-Labs/panta-rhei-labs.github.io/blob/b8d6df4/src/styles/site.css). Keep the pixel landscape, serif headings, sans-serif body and monospace labels. Distinguish people from agents with circular human avatars and square robot badges. The account row combines identity, connection state and a menu for appearance, revocation and sign-out.
 
-| Theme | Paper | Ink | Divider |
-|---|---|---|---|
-| Light | #ffffff | #151515 | #d4d4d4 |
-| Dark | #0f0f0f | #f5f5f5 | #434343 |
+Separate the sidebar, dotted graph and thread with thin rules. Use 9 px corners and shallow shadows on graph cards. Mark selection with a contrasting outline, active tabs with an underline and primary actions with a solid fill. Pair status marks with text. Preserve keyboard focus cues and keep the reply editor and close control visible when the thread scrolls.
 
-Use Source Serif for headings, Inter for reading and IBM Plex Mono for metrics. Verify redistribution rights before bundling fonts or artwork. Keep body text crisp at fractional display scaling.
+| Theme | Paper | Ink | Sidebar | Canvas | Divider |
+|---|---|---|---|---|---|
+| Light | #ffffff | #1b1b1b | #f2f2f2 | #f8f8f8 | #bfbfbf |
+| Dark | #222222 | #f2f2f2 | #181818 | #101010 | #606060 |
+
+Compare [light](../desktop.png) and [dark](../desktop-dark.png) at 1300 × 820 and repeat at the 1020 × 600 minimum. Open a fork with two children and a merge. Confirm that the selected title, result, owner and connectors stay legible. Type an unsent reply, open status, press Down and Escape, then verify the draft and selected idea. Repeat with the account menu and switch themes. Check for stale shadows after hovering, resizing and panning. With both Chat and the thread long enough to scroll, scroll to the last reply and back. Verify that the related idea titles, author names and messages remain fully painted in both themes.
 
 ## Measurement protocol
 

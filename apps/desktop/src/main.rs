@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod graph;
+mod icons;
 mod view;
 
 use collaborative_board_desktop::api::{
@@ -52,6 +53,7 @@ enum Msg {
     Origin(String),
     Token(String),
     Connect,
+    Account,
     SignOut,
     Theme,
     Reload,
@@ -68,6 +70,7 @@ enum Msg {
     Open(Form),
     Field(usize, String),
     Submit,
+    CloseStatus,
     Status(String),
     Compose(String),
     Reply(String),
@@ -101,6 +104,8 @@ struct Board {
     tab: Tab,
     query: String,
     dark: bool,
+    account_open: bool,
+    status_picker: view::StatusPicker,
     evidence: bool,
     generation: u64,
     loading: bool,
@@ -277,10 +282,26 @@ impl Board {
         {
             return Task::none();
         }
-        if self.saving && !matches!(msg, Msg::Written(..) | Msg::SignOut) {
+        if matches!(
+            msg,
+            Msg::CloseStatus | Msg::Channel(_) | Msg::Select(_) | Msg::Open(_) | Msg::Status(_)
+        ) {
+            self.status_picker = view::StatusPicker::default();
+        }
+        if self.saving
+            && !matches!(
+                msg,
+                Msg::Written(..) | Msg::SignOut | Msg::Account | Msg::Keyboard(_) | Msg::Theme
+            )
+        {
             return Task::none();
         }
+        if matches!(msg, Msg::Theme | Msg::Open(_) | Msg::Channel(_)) {
+            self.account_open = false;
+        }
         match msg {
+            Msg::CloseStatus => {}
+            Msg::Account => self.account_open = !self.account_open,
             Msg::Origin(value) => {
                 self.origin = value;
                 self.token.clear();
@@ -306,6 +327,7 @@ impl Board {
             Msg::Theme => self.dark = !self.dark,
             Msg::Reload => return self.reload(false),
             Msg::Poll if !self.loading => {
+                self.notice.clear();
                 return self.reload(self.selected.is_empty() || self.project.detail.is_some());
             }
             Msg::Detail(generation, result) if generation == self.generation => {
@@ -470,6 +492,15 @@ impl Board {
                 ..
             }) => {
                 use keyboard::key::Named::*;
+                if self.account_open {
+                    if key == Escape {
+                        self.account_open = false;
+                    }
+                    return Task::none();
+                }
+                if self.saving {
+                    return Task::none();
+                }
                 match key {
                     Tab if modifiers.shift() => return operation::focus_previous(),
                     Tab => return operation::focus_next(),
@@ -511,6 +542,46 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_the_status_dropdown_keeps_the_reply_draft() {
+        let mut app = Board {
+            selected: "current".into(),
+            reply: "draft".into(),
+            ..Board::default()
+        };
+        let _ = app.update(Msg::CloseStatus);
+        assert_eq!(app.selected, "current");
+        assert_eq!(app.reply, "draft");
+        assert!(!app.saving);
+    }
+
+    #[test]
+    fn account_controls_preserve_the_open_thread_and_draft() {
+        let mut app = Board {
+            selected: "replay".into(),
+            reply: "draft".into(),
+            ..Board::default()
+        };
+        let _ = app.update(Msg::Account);
+        assert!(app.account_open);
+        let _ = app.update(Msg::Theme);
+        assert!(app.dark && !app.account_open);
+        assert_eq!(app.selected, "replay");
+        assert_eq!(app.reply, "draft");
+    }
+
+    #[test]
+    fn sign_out_remains_available_during_a_transfer() {
+        let mut app = Board {
+            saving: true,
+            ..Board::default()
+        };
+        let _ = app.update(Msg::Account);
+        assert!(app.account_open);
+        let _ = app.update(Msg::SignOut);
+        assert!(!app.saving && !app.account_open);
+    }
 
     #[test]
     fn late_responses_do_not_restore_a_signed_out_session() {
