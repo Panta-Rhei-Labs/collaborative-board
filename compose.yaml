@@ -45,6 +45,7 @@ services:
     command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/grant-runtime.sql"]
 
   server:
+    stop_signal: SIGINT
     <<: *service
     depends_on:
       grants:
