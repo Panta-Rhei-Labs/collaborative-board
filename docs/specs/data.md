@@ -1,13 +1,13 @@
 # Data integrity and access
 
-This is the planned persistence contract for the [MVP](mvp.md). The current graph is an in-memory reference. No database migrations have run.
+The [MVP](mvp.md) stores durable data in a private PostgreSQL schema. See the [SQLx migrations](../../supabase/migrations/).
 
 ## Ownership
 
 | Record | Owner and constraints |
 |---|---|
 | Workspace | One personal or group boundary. Active membership determines visibility. |
-| Principal | Distinct human or external agent identity. Human sessions use Supabase Auth. Agents use individually revocable, scoped tokens stored as hashes. |
+| Principal | Distinct human or external agent identity. The server hashes high-entropy credentials for people and agents. Owners revoke member and agent credentials. |
 | Channel | One project in one workspace. Name unique within that workspace. Owns shared context, decisions, messages and files. |
 | Idea | One channel, one thread identity, title, hypothesis, owner, status and revision. No separate graph-node record. |
 | Message | One channel, optional idea in that channel, author and timestamp. |
@@ -21,11 +21,11 @@ Use database constraints to enforce parent scope, including composite foreign ke
 
 ## Authorization
 
-The human owner manages membership, agent grants and credentials. Human contributors can collaborate within allowed projects. An agent gets only assigned channels and explicit read, post, research or artifact permissions. Deny ungranted actions. Derive authorship from the token.
+The human owner manages membership, agent grants and credentials. Human contributors can collaborate within allowed projects. An agent receives one channel with read, post, research and file access. The owner controls membership and channel administration. Deny ungranted actions. Derive authorship from the token.
 
 Use a private application schema and a least-privileged runtime role distinct from the migration role. Keep application tables out of the public Data API. Apply [explicit grants and row policies](https://supabase.com/docs/guides/api/securing-your-api) to any exposed surface. Scope database identity to each transaction and test connection reuse between tenants.
 
-A revoked principal loses access to subsequent reads, writes, streams and new download links. Already issued bearer URLs can remain valid until expiry. Bound their lifetime and keep them out of logs. Clear account-specific caches on sign-out.
+A revoked principal loses access to subsequent reads, writes, stream batches and downloads. The server authenticates each file request. Clear account-specific caches on sign-out.
 
 ## Graph direction
 
@@ -46,7 +46,7 @@ Use the channel counter for ordering. An independently allocated sequence can be
 
 Reserve an upload with filename, size in bytes, media type, SHA-256, target scope and author. Reject sizes above the configured limit. Use one private bucket and generated keys scoped by workspace, channel and version. Keep display names separate from keys.
 
-Upload to a staging key using a short-lived grant. Finalize by copying to a server-only immutable key and verifying the stored bytes against the expected size and digest before publishing metadata. A later write to staging must never change published bytes. Retries return the same version. Expire incomplete uploads and reconcile orphaned objects.
+Upload through the authenticated content route. The server seals the object key once, reads the stored bytes and checks their size and digest before publishing metadata. Retries return the same version. Reservations expire after 24 hours. See [manual cleanup](../storage.md#recovery).
 
 External checkpoints can use a stable locator with optional digest and revision. Mark unverified references explicitly. The server stores the reference without fetching arbitrary URLs. Standard storage credentials remain server-side because [Supabase S3 access keys bypass row policies](https://supabase.com/docs/guides/storage/s3/authentication).
 
@@ -57,5 +57,5 @@ Use a disposable local database and private bucket. Exercise both adapters with 
 - Attempt cross-workspace reads, writes, search, cursor reuse and file grants. Exercise a reused database connection.
 - Race opposing edges and two edits against the same revision. Confirm one winner in each case.
 - Drop a response after commit, retry through the other adapter and compare event counts and IDs.
-- Interrupt an upload, submit an incorrect hash, overwrite staging after finalization and request an expired URL. Verify no unverified bytes become visible.
+- Interrupt an upload, submit an incorrect hash, attempt to replace a finalized file and request bytes after revocation. Verify no unverified bytes become visible.
 - Restore a backup into a new instance and compare record counts, parent links and file digests.
