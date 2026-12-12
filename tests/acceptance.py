@@ -311,8 +311,255 @@ class Files(Board):
             pass
 
 
+class MCP:
+    """Streamable HTTP in stateless JSON mode with the negotiated protocol."""
+
+    def __init__(self, client: Client) -> None:
+        self.client = client
+        self.headers = {"Accept": "application/json, text/event-stream"}
+        result = self.rpc(
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "acceptance", "version": "1.0"},
+            },
+        )
+        self.headers["MCP-Protocol-Version"] = result["protocolVersion"]
+        initialized = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+        with client.request(
+            "POST", "/mcp", initialized, headers=self.headers, status=(202,)
+        ):
+            pass
+
+    def rpc(self, method: str, params: dict) -> dict:
+        request_id = str(uuid.uuid4())
+        envelope = {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": method,
+            "params": params,
+        }
+        with self.client.request(
+            "POST", "/mcp", envelope, headers=self.headers
+        ) as response:
+            message = json.load(response)
+        if message.get("id") != request_id or "result" not in message:
+            raise AssertionError(
+                f"Invalid response to {method}: {message.get('error', {}).get('code')}"
+            )
+        return message["result"]
+
+    def tool(self, name: str, *, error: str | None = None, **args: object) -> dict:
+        result = self.rpc("tools/call", {"name": name, "arguments": args})
+        obj = result["structuredContent"]
+        if bool(result.get("isError")) != bool(error) or obj.get("error") != error:
+            raise AssertionError(
+                f"{name} returned error {obj.get('error')}, expected {error}"
+            )
+        return obj
+
+
+class Collaboration(Board):
+    def test_protocol_boundary(self) -> None:
+        """M1. MCP authenticates discovery, rejects foreign origins and scopes tools."""
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        with Client(self.owner.port, "").request(
+            "POST", "/mcp", request, status=(401,)
+        ):
+            pass
+        agent = MCP(self.a)
+        with self.a.request(
+            "POST",
+            "/mcp",
+            request,
+            headers=agent.headers | {"Origin": "https://example.invalid"},
+            status=(403,),
+        ):
+            pass
+        catalog = {t["name"] for t in agent.rpc("tools/list", {})["tools"]}
+        self.assertTrue(
+            {
+                "create_idea",
+                "get_context",
+                "handoff",
+                "get_changes",
+                "record_experiment",
+            }
+            <= catalog
+        )
+        agent.tool("get_context", channel_id=self.control, error="not_found")
+        self.owner.api(f"/principals/{self.a_id}", method="DELETE")
+        with self.a.request(
+            "POST", "/mcp", request, headers=agent.headers, status=(401,)
+        ):
+            pass
+
+    def test_handoff(self) -> None:
+        """M2–M6. Two trials, immutable evidence, a disagreement and a fresh agent."""
+        _, b = self.owner.agent(self.channel, "B")
+        c_id, c = self.owner.agent(self.channel, "C")
+        agent = MCP(self.a)
+        context = agent.tool("get_context", channel_id=self.channel, max_tokens=4000)
+        self.assertIn(PROJECT["context"], json.dumps(context))
+        original = agent.tool(
+            "create_idea",
+            channel_id=self.channel,
+            title="Random replay",
+            hypothesis="Random replay improves retention.",
+            idempotency_key="idea-1",
+        )["id"]
+        reply = self.owner.api(
+            self.path + "/messages", {"idea_id": original, "body": "Run twice."}
+        )
+        self.assertEqual(reply["actor_id"], self.owner.api("/channels")["actor"]["id"])
+        trial = {
+            "summary": "Retention 75%",
+            "outcome": "completed",
+            "metrics": [{"name": "retention", "value": 75, "unit": "percent"}],
+            "source_revision": "fixture-v1",
+        }
+        first = agent.tool(
+            "record_experiment", idea_id=original, idempotency_key="trial-1", **trial
+        )
+        second = agent.tool(
+            "record_experiment", idea_id=original, idempotency_key="trial-2", **trial
+        )
+
+        # The caller loses the result after commit, then retries through REST.
+        experiments = f"/ideas/{original}/experiments"
+        self.assertEqual(self.a.api(experiments, trial, key="trial-2"), second)
+        conflict = self.a.api(
+            experiments, trial | {"summary": "Different"}, key="trial-2", status=(409,)
+        )
+        self.assertEqual(conflict["error"], "key_conflict")
+        self.assertNotEqual(first["id"], second["id"])
+        parent = agent.tool("get_idea", idea_id=original)
+        self.assertEqual([m["id"] for m in parent["messages"]], [reply["id"]])
+        self.assertCountEqual(
+            [e["id"] for e in parent["experiments"]], [first["id"], second["id"]]
+        )
+
+        data = b'{"retention":75}'
+        file_id = reserve(
+            self.a,
+            self.path,
+            "metrics.json",
+            data,
+            idea_id=original,
+            experiment_id=second["id"],
+        )
+        with self.a.request("PUT", f"/v1/artifacts/{file_id}/content", data):
+            pass
+        published = agent.tool(
+            "finalize_artifact", artifact_id=file_id, idempotency_key="publish-1"
+        )
+        self.assertEqual(
+            self.a.api(f"/artifacts/{file_id}/finalize", {}, key="publish-1"), published
+        )
+        events = self.owner.api(self.path + "/changes?after=0")["items"]
+        self.assertEqual(
+            [e["operation"] for e in events],
+            [
+                "create_idea",
+                "post_message",
+                "record_experiment",
+                "record_experiment",
+                "upload_artifact",
+                "finalize_artifact",
+            ],
+        )
+
+        reviewer = MCP(b)
+        files = reviewer.tool(
+            "list_artifacts", channel_id=self.channel, idea_id=original
+        )["items"]
+        self.assertEqual(
+            [(f["id"], f["experiment_id"]) for f in files], [(file_id, second["id"])]
+        )
+        child = reviewer.tool(
+            "create_idea",
+            channel_id=self.channel,
+            title="Selective replay",
+            hypothesis="High-loss samples help.",
+            links=[{"relation": "derived_from", "object_id": original}],
+            idempotency_key="idea-1",
+        )["id"]
+        finding = "Selective replay fell to 65%"
+        evidence = reviewer.tool(
+            "record_experiment",
+            idea_id=child,
+            summary=finding,
+            outcome="completed",
+            idempotency_key="trial-1",
+        )
+        reviewer.tool(
+            "link_ideas",
+            idea_id=child,
+            object_id=original,
+            relation="contradicts",
+            idempotency_key="link-1",
+        )
+        inspected = self.owner.api(f"/ideas/{child}")
+        self.assertCountEqual(
+            [(x["relation"], x["object_id"]) for x in inspected["links"]],
+            [("derived_from", original), ("contradicts", original)],
+        )
+        self.assertEqual(inspected["latest_result"], finding)
+        question = "Can mixing reduce forgetting?"
+        reviewer.tool(
+            "handoff",
+            idea_id=child,
+            recipient_id=c_id,
+            expected_revision=inspected["revision"],
+            question=question,
+            next_action="Try mixed sampling.",
+            source_ids=[evidence["id"], second["id"]],
+            idempotency_key="handoff-1",
+        )
+        self.assertEqual(self.owner.api(f"/ideas/{child}")["owner_id"], c_id)
+
+        # Only the channel ID and credential cross into the fresh client.
+        successor = MCP(c)
+        bounded = successor.tool(
+            "get_context", channel_id=self.channel, max_tokens=4000
+        )
+        serialized = json.dumps(
+            bounded, ensure_ascii=False, separators=(",", ":")
+        ).encode()
+        self.assertEqual(bounded["tokenizer"], "utf8_bytes")
+        self.assertLessEqual(len(serialized), 4000)
+        for reference in [
+            PROJECT["context"],
+            question,
+            finding,
+            evidence["id"],
+            second["id"],
+        ]:
+            self.assertIn(reference.encode(), serialized)
+        short = successor.tool("get_context", channel_id=self.channel, max_tokens=512)
+        self.assertGreater(short["omitted"], 0)
+        self.assertIsNotNone(short["next_offset"])
+        proposal = successor.tool(
+            "create_idea",
+            channel_id=self.channel,
+            title="Mixed replay",
+            hypothesis="Combine both samples.",
+            links=[{"relation": "derived_from", "object_id": child}],
+            idempotency_key="idea-1",
+        )
+        self.assertEqual(
+            self.owner.api(f"/ideas/{proposal['id']}")["links"][0]["object_id"], child
+        )
+
+
 if __name__ == "__main__":
-    stages = [("core", Identity), ("research", Research), ("files", Files)]
+    stages = [
+        ("core", Identity),
+        ("research", Research),
+        ("files", Files),
+        ("all", Collaboration),
+    ]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--stage", default=stages[-1][0], choices=[name for name, _ in stages]
