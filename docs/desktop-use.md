@@ -10,6 +10,10 @@ A graphical session is required. Linux supports X11 and Wayland. Native file dia
 
 ## Sign in
 
+The [local launcher](../supabase/README.md) configures `BOARD_URL`, `BOARD_SUPABASE_URL` and `BOARD_SUPABASE_PUBLISHABLE_KEY`. Use **Create account** on first access and **Sign in** on subsequent launches. Supply a member invitation before opening a workspace if you want to join a team. Session refresh happens in memory. **Sign out** clears local state and requests sign-out of the current Auth session. If that request fails, a warning appears.
+
+### Standalone token login
+
 1. Enter the server origin, such as `http://127.0.0.1:3000`. Omit the API path. Remote connections require HTTPS.
 2. Enter your personal owner or member token. Keep the server administration token on the server.
 3. Select **Open workspace**. A workspace owner can create the first channel, describe its objective and invite participants.

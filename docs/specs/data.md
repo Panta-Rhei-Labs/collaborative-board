@@ -7,7 +7,7 @@ The [MVP](mvp.md) stores durable data in a private PostgreSQL schema. See the [S
 | Record | Owner and constraints |
 |---|---|
 | Workspace | One personal or group boundary. Active membership determines visibility. |
-| Principal | Distinct human or external agent identity. The server hashes high-entropy credentials for people and agents. Owners revoke member and agent credentials. |
+| Principal | Distinct human or external agent identity. Supabase users bind by verified UUID. The server hashes one-time invitations, agent tokens and standalone credentials. Owners revoke member and agent credentials. |
 | Channel | One project in one workspace. Name unique within that workspace. Owns shared context, decisions, messages and files. |
 | Idea | One channel, one thread identity, title, hypothesis, owner, status and revision. No separate graph-node record. |
 | Message | One channel, optional idea in that channel, author and timestamp. |
@@ -24,6 +24,8 @@ Use database constraints to enforce parent scope, including composite foreign ke
 The human owner manages membership, agent grants and credentials. Human contributors can collaborate within allowed projects. An agent receives one channel with read, post, research and file access. The owner controls membership and channel administration. Deny ungranted actions. Derive authorship from the token.
 
 Use a private application schema and a least-privileged runtime role distinct from the migration role. Keep application tables out of the public Data API. Apply [explicit grants and row policies](https://supabase.com/docs/guides/api/securing-your-api) to any exposed surface. Scope database identity to each transaction and test connection reuse between tenants.
+
+Each verified Auth ID binds to at most one principal. Concurrent first logins resolve to the same workspace. Claiming a member invitation consumes the token hash atomically. A revoked binding stays reserved. Only agent tokens may authenticate directly in Supabase mode.
 
 A revoked principal loses access to subsequent reads, writes, stream batches and downloads. The server authenticates each file request. Clear account-specific caches on sign-out.
 

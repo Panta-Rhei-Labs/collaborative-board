@@ -4,7 +4,9 @@ Use Docker with Compose v2 or newer, a POSIX shell, OpenSSL and curl. On Windows
 
 ## Local launcher
 
-Use [the launcher](../scripts/start-local.sh) for a single local workspace. It creates an owner named Owner and keeps the login in `data/local-owner.json`. This file grants owner access. Anyone who can run the launcher under your account can reopen the workspace after sign-out.
+For Supabase Auth and Storage, follow the [local Supabase guide](../supabase/README.md). The instructions below cover the standalone Compose installation. Install Bash, jq and stable Rust in addition to the server prerequisites.
+
+Use [the standalone launcher](../scripts/start-standalone.sh) for a single local workspace. It creates an owner named Owner and keeps the login in `data/local-owner.json`. This file grants owner access. Anyone who can run the launcher under your account can reopen the workspace after sign-out.
 
 If provisioning stops partway through, inspect `data/provisioning/result.json` privately before trying again. A successful response contains a token and principal ID. Preserve the response as `data/local-owner.json` and remove the empty provisioning directory. A lost response can leave an owner without a recoverable token. Verify the database before provisioning again.
 
