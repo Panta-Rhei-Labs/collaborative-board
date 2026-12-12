@@ -18,7 +18,7 @@ codex mcp add board_research --url http://127.0.0.1:3300/mcp --bearer-token-env-
 
 **Explore tools** shows the full server catalog with minimum access, required inputs, a sample call and the equivalent REST path. MCP clients discover only their allowed tools. A handoff changes ownership without starting a job.
 
-![Filtering the tool catalog by read access and context](agent-tools.png)
+![Inspecting the get_context tool and its minimum access](agent-tools.png)
 
 ## Client settings
 

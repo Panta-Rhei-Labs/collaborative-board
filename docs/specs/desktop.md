@@ -28,6 +28,10 @@ Follow the [Panta Rhei Labs reference](https://github.com/Panta-Rhei-Labs/panta-
 
 Separate the sidebar, dotted graph and thread with thin rules. Use 9 px corners and shallow shadows on graph cards. Mark selection with a contrasting outline, active tabs with an underline and primary actions with a solid fill. Pair status marks with text. Preserve keyboard focus cues and keep the reply editor and close control visible when the thread scrolls.
 
+Use a thin outline for secondary actions such as Record, Upload and Save. Reserve the solid fill for the main action in each pane. Keep navigation and menu items quiet until hover. Show a checkmark on selected people, access levels and links. Group mutually exclusive filters and setup formats on a single inset surface.
+
+At 1020 × 600, verify that [Activity, Setup, Rotate token and Revoke](../project-agents.png) stay on one line with icons and labels. Keep a divider before Revoke. Try a long agent name without spaces and confirm it wraps clear of the actions. Check that members see only Activity and Setup. Switch repeatedly from Chat and Ideas to Agents and check for leftover marks under the cards. Confirm that disabled, hovered and pressed buttons remain distinguishable in both themes.
+
 | Theme | Paper | Ink | Sidebar | Canvas | Divider |
 |---|---|---|---|---|---|
 | Light | #ffffff | #1b1b1b | #f2f2f2 | #f8f8f8 | #bfbfbf |
