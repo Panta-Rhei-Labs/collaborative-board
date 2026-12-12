@@ -5,6 +5,7 @@ use iced::{
     Color, Font, Point, Rectangle, Renderer, Size, Theme, Vector, mouse,
     widget::canvas::{self, Action, Event, Frame, Geometry, Path, Stroke, Text},
 };
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 
 const WIDTH: f32 = 206.;
@@ -14,6 +15,8 @@ const HEIGHT: f32 = 98.;
 pub struct Layout {
     nodes: Vec<Point>,
     edges: Vec<(usize, usize, bool)>,
+    background: canvas::Cache,
+    last_view: Cell<Option<(Vector, f32, Color, bool)>>,
 }
 
 impl Layout {
@@ -71,7 +74,11 @@ impl Layout {
                 )
             })
             .collect();
-        Self { nodes, edges }
+        Self {
+            nodes,
+            edges,
+            ..Self::default()
+        }
     }
 }
 
@@ -197,47 +204,62 @@ impl canvas::Program<Msg> for Graph<'_> {
         cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let p = theme.palette();
-        let mut frame = Frame::new(renderer, bounds.size());
-        let grid = Color { a: 0.13, ..p.text };
-        let dots = Path::new(|path| {
-            let mut x = state.delta.x.rem_euclid(20.);
-            while x < bounds.width {
-                let mut y = state.delta.y.rem_euclid(20.);
-                while y < bounds.height {
-                    path.rectangle(Point::new(x, y), Size::new(1., 1.));
-                    y += 20.;
+        // The layout owns the cache, so a new snapshot also discards its geometry.
+        // Iced invalidates on resize. Hover and selection affect only the cards.
+        let graph = &self.0.graph;
+        let view = Some((state.delta, state.zoom, p.text, self.0.evidence));
+        if graph.last_view.replace(view) != view {
+            graph.background.clear();
+        }
+        let background = graph.background.draw(renderer, bounds.size(), |frame| {
+            let grid = Color { a: 0.13, ..p.text };
+            let dots = Path::new(|path| {
+                let mut x = state.delta.x.rem_euclid(20.);
+                while x < bounds.width {
+                    let mut y = state.delta.y.rem_euclid(20.);
+                    while y < bounds.height {
+                        path.rectangle(Point::new(x, y), Size::new(1., 1.));
+                        y += 20.;
+                    }
+                    x += 20.;
                 }
-                x += 20.;
+            });
+            frame.fill(&dots, grid);
+            for &(parent, child, lineage) in &graph.edges {
+                if !lineage && !self.0.evidence {
+                    continue;
+                }
+                let from = state.rect(graph.nodes[parent], bounds.width);
+                let to = state.rect(graph.nodes[child], bounds.width);
+                // Both orthogonal and straight connectors stay inside this envelope.
+                if !from
+                    .union(&to)
+                    .intersects(&Rectangle::with_size(bounds.size()))
+                {
+                    continue;
+                }
+                let mut stroke = Stroke::default()
+                    .with_color(Color { a: 0.65, ..p.text })
+                    .with_width(1.3);
+                let edge = if lineage {
+                    let mid = (from.y + from.height + to.y) / 2.;
+                    Path::new(|path| {
+                        path.move_to(Point::new(from.center_x(), from.y + from.height));
+                        path.line_to(Point::new(from.center_x(), mid));
+                        path.line_to(Point::new(to.center_x(), mid));
+                        path.line_to(Point::new(to.center_x(), to.y));
+                        path.line_to(Point::new(to.center_x() - 4., to.y - 5.));
+                        path.move_to(Point::new(to.center_x(), to.y));
+                        path.line_to(Point::new(to.center_x() + 4., to.y - 5.));
+                    })
+                } else {
+                    stroke.line_dash.segments = &[5., 5.];
+                    Path::line(from.center(), to.center())
+                };
+                frame.stroke(&edge, stroke);
             }
         });
-        frame.fill(&dots, grid);
-        let graph = &self.0.graph;
-        for &(parent, child, lineage) in &graph.edges {
-            if !lineage && !self.0.evidence {
-                continue;
-            }
-            let from = state.rect(graph.nodes[parent], bounds.width);
-            let to = state.rect(graph.nodes[child], bounds.width);
-            let mut stroke = Stroke::default()
-                .with_color(Color { a: 0.65, ..p.text })
-                .with_width(1.3);
-            let edge = if lineage {
-                let mid = (from.y + from.height + to.y) / 2.;
-                Path::new(|path| {
-                    path.move_to(Point::new(from.center_x(), from.y + from.height));
-                    path.line_to(Point::new(from.center_x(), mid));
-                    path.line_to(Point::new(to.center_x(), mid));
-                    path.line_to(Point::new(to.center_x(), to.y));
-                    path.line_to(Point::new(to.center_x() - 4., to.y - 5.));
-                    path.move_to(Point::new(to.center_x(), to.y));
-                    path.line_to(Point::new(to.center_x() + 4., to.y - 5.));
-                })
-            } else {
-                stroke.line_dash.segments = &[5., 5.];
-                Path::line(from.center(), to.center())
-            };
-            frame.stroke(&edge, stroke);
-        }
+        let mut frame = Frame::new(renderer, bounds.size());
         for (i, idea) in self.0.project.ideas.iter().enumerate() {
             let r = state.rect(graph.nodes[i], bounds.width);
             if !r.intersects(&Rectangle::with_size(bounds.size())) {
@@ -295,7 +317,7 @@ impl canvas::Program<Msg> for Graph<'_> {
                 );
             }
         }
-        vec![frame.into_geometry()]
+        vec![background, frame.into_geometry()]
     }
 }
 
