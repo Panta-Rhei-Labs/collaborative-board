@@ -1,8 +1,10 @@
 //! Passwords travel only to the configured Auth origin. The board receives
 //! short-lived access tokens, never the password or rotating refresh token.
+mod oauth;
 use super::{
     Api, Client, Method, OFFLINE, Person, RequestBuilder, Result, UNAUTHORIZED, client, origin_url,
 };
+pub use oauth::{PendingLogin, Social};
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -32,6 +34,12 @@ struct Tokens {
     access_token: String,
     refresh_token: String,
     expires_in: u64,
+    user: Option<User>,
+}
+
+#[derive(Deserialize)]
+struct User {
+    email: Option<String>,
 }
 
 struct Session {
@@ -83,15 +91,10 @@ impl Supabase {
         let request = self
             .post(&client, endpoint)
             .json(&json!({"email": login.email.trim(), "password":login.password}));
-        let mut binding = json!({});
-        if !login.name.trim().is_empty() {
-            binding["name"] = json!(login.name.trim());
-        }
-        if !login.invitation.is_empty() {
-            binding["invite_token"] = json!(login.invitation.trim());
-        }
+        let name = login.name;
+        let invitation = login.invitation;
         let create = login.create;
-        drop(login);
+        drop(login.password);
         let session = Session::exchange(request).await.map_err(|e| {
             if e != UNAUTHORIZED {
                 e
@@ -101,15 +104,33 @@ impl Supabase {
                 "Sign-in failed. Check the email and password.".into()
             }
         })?;
-        let api = Api {
+        self.authenticated(client, session)
+            .bind(&name, &invitation)
+            .await
+    }
+
+    fn authenticated(self, client: Client, session: Session) -> Api {
+        Api {
             client,
             base: self.board.clone(),
             credential: Credential::Human(Arc::new(Human {
                 provider: self,
                 session: Mutex::new(Some(session)),
             })),
-        };
-        let result = api
+        }
+    }
+}
+
+impl Api {
+    async fn bind(self, name: &str, invitation: &str) -> Result<Self> {
+        let mut binding = json!({});
+        if !name.trim().is_empty() {
+            binding["name"] = json!(name.trim());
+        }
+        if !invitation.is_empty() {
+            binding["invite_token"] = json!(invitation.trim());
+        }
+        let result = self
             .request(Method::POST, "session")
             .await?
             .json(&binding)
@@ -118,7 +139,7 @@ impl Supabase {
         let message = match result {
             Ok(response) if response.status().is_success() => {
                 if response.json::<Person>().await.is_ok() {
-                    return Ok(api);
+                    return Ok(self);
                 }
                 "Unexpected workspace response."
             }
@@ -135,7 +156,7 @@ impl Supabase {
             }
             _ => "Could not reach the workspace. Sign in again when the server is available.",
         };
-        let _ = api.logout().await;
+        let _ = self.logout().await;
         Err(message.into())
     }
 }
