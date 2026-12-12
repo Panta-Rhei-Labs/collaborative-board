@@ -1,0 +1,568 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+mod graph;
+mod view;
+
+use collaborative_board_desktop::api::{
+    self, Api, Directory, File, Idea, Person, Project, Snapshot,
+};
+use iced::{Subscription, Task, keyboard, widget::operation};
+use reqwest::Method;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+fn main() -> iced::Result {
+    iced::application(Board::boot, Board::update, Board::view)
+        .title("Collaborative Board")
+        .window(iced::window::Settings {
+            size: iced::Size::new(1300., 820.),
+            min_size: Some(iced::Size::new(1020., 600.)),
+            ..Default::default()
+        })
+        .theme(Board::theme)
+        .subscription(Board::subscription)
+        .run()
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Tab {
+    #[default]
+    Chat,
+    Ideas,
+    Graph,
+    Files,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Form {
+    #[default]
+    None,
+    Channel,
+    Idea,
+    Child,
+    Experiment,
+    Handoff,
+    Link,
+    Invite,
+    Revoke,
+}
+
+#[derive(Clone)]
+enum Msg {
+    Origin(String),
+    Token(String),
+    Connect,
+    SignOut,
+    Theme,
+    Reload,
+    Poll,
+    Loaded(u64, Box<api::Result<Snapshot>>),
+    Written(u64, api::Result<Value>),
+    Detail(u64, Box<api::Result<Idea>>),
+    Channel(String),
+    Tab(Tab),
+    Select(String),
+    Page(usize),
+    Search(String),
+    ToggleOverlay,
+    Open(Form),
+    Field(usize, String),
+    Submit,
+    Status(String),
+    Compose(String),
+    Reply(String),
+    Send(bool),
+    Upload(Option<String>, Option<String>),
+    Download(File),
+    CopyToken,
+    Dismiss,
+    Keyboard(keyboard::Event),
+}
+
+// The default derived Debug implementation would print login tokens and messages.
+impl std::fmt::Debug for Msg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", std::mem::discriminant(self))
+    }
+}
+
+#[derive(Default)]
+struct Board {
+    origin: String,
+    token: String,
+    api: Option<Api>,
+    directory: Directory,
+    people: Vec<Person>,
+    channel: String,
+    selected: String,
+    project: Project,
+    graph: graph::Layout,
+    offset: usize,
+    tab: Tab,
+    query: String,
+    dark: bool,
+    evidence: bool,
+    generation: u64,
+    loading: bool,
+    saving: bool,
+    transfer: Option<iced::task::Handle>,
+    error: String,
+    notice: String,
+    invite: String,
+    form: Form,
+    fields: [String; 3],
+    form_revision: Option<i64>,
+    compose: String,
+    reply: String,
+}
+
+impl Board {
+    fn boot() -> (Self, Task<Msg>) {
+        let mut app = Self {
+            origin: std::env::var("BOARD_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into()),
+            token: std::env::var("BOARD_TOKEN").unwrap_or_default(),
+            ..Default::default()
+        };
+        let task = if app.token.is_empty() {
+            Task::none()
+        } else {
+            app.update(Msg::Connect)
+        };
+        (app, task)
+    }
+
+    fn subscription(&self) -> Subscription<Msg> {
+        let keyboard = keyboard::listen().map(Msg::Keyboard);
+        if self.api.is_some() {
+            Subscription::batch([
+                keyboard,
+                iced::time::every(Duration::from_secs(4)).map(|_| Msg::Poll),
+            ])
+        } else {
+            keyboard
+        }
+    }
+
+    fn reload(&mut self, incremental: bool) -> Task<Msg> {
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        self.loading = true;
+        self.generation += 1;
+        let generation = self.generation;
+        let cursor = self
+            .project
+            .channel
+            .as_ref()
+            .filter(|_| incremental)
+            .map(|c| c.cursor);
+        Task::perform(
+            api.load(
+                self.channel.clone(),
+                self.selected.clone(),
+                cursor,
+                self.offset,
+            ),
+            move |r| Msg::Loaded(generation, Box::new(r)),
+        )
+    }
+
+    fn save(
+        &mut self,
+        action: impl Future<Output = api::Result<Value>> + Send + 'static,
+    ) -> Task<Msg> {
+        self.generation += 1;
+        let generation = self.generation;
+        self.loading = false;
+        self.saving = true;
+        self.error.clear();
+        self.notice.clear();
+        let (task, handle) =
+            Task::perform(action, move |r| Msg::Written(generation, r)).abortable();
+        self.transfer = Some(handle.abort_on_drop());
+        task
+    }
+
+    fn submit(&mut self, msg: Msg) -> Task<Msg> {
+        if self.form != Form::None && !matches!(msg, Msg::Submit) {
+            self.error = "Save or cancel the open form first.".into();
+            return Task::none();
+        }
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        let mut method = Method::POST;
+        let channel = format!("channels/{}", self.channel);
+        let idea = format!("ideas/{}", self.selected);
+        let [a, b, c] = self.fields.clone();
+        let (path, payload) = match msg {
+            Msg::Submit => match self.form {
+                Form::None => return Task::none(),
+                Form::Channel => ("channels".into(), json!({"name":a,"context":b})),
+                Form::Invite => {
+                    let mut payload = json!({"name":a,"role":b});
+                    if b == "agent" {
+                        payload["channel_id"] = json!(self.channel)
+                    }
+                    ("principals".into(), payload)
+                }
+                Form::Revoke => {
+                    method = Method::DELETE;
+                    (format!("principals/{a}"), json!({}))
+                }
+                Form::Idea | Form::Child => {
+                    let mut payload = json!({"title":a,"hypothesis":b});
+                    if self.form == Form::Child {
+                        payload["links"] =
+                            json!([{"relation":"derived_from","object_id":self.selected}])
+                    }
+                    (format!("{channel}/ideas"), payload)
+                }
+                Form::Experiment => (
+                    format!("{idea}/experiments"),
+                    json!({"summary":a,"outcome":b,"metrics":[]}),
+                ),
+                Form::Link => (format!("{idea}/links"), json!({"object_id":a,"relation":b})),
+                Form::Handoff => {
+                    let Some(detail) = self.project.detail.as_ref() else {
+                        return Task::none();
+                    };
+                    let mut sources = vec![detail.id.clone()];
+                    if let Some(last) = detail.experiments.last() {
+                        sources.push(last.id.clone())
+                    }
+                    (
+                        format!("{idea}/handoffs"),
+                        json!({"recipient_id":a,"question":b,"next_action":c,"expected_revision":self.form_revision,"source_ids":sources}),
+                    )
+                }
+            },
+            Msg::Status(status) => {
+                let Some(detail) = self.project.detail.as_ref() else {
+                    return Task::none();
+                };
+                method = Method::PATCH;
+                (
+                    idea,
+                    json!({"status":status,"expected_revision":detail.revision}),
+                )
+            }
+            Msg::Send(thread) => {
+                let mut payload = json!({"body":if thread{&self.reply}else{&self.compose}});
+                if thread {
+                    payload["idea_id"] = json!(self.selected);
+                }
+                (format!("{channel}/messages"), payload)
+            }
+            Msg::Upload(idea_id, experiment_id) => {
+                let id = self.channel.clone();
+                return self.save(async move {
+                    api.upload(
+                        &id,
+                        json!({"idea_id":idea_id,"experiment_id":experiment_id}),
+                    )
+                    .await
+                });
+            }
+            Msg::Download(file) => return self.save(async move { api.download(&file).await }),
+            _ => return Task::none(),
+        };
+        self.save(async move { api.write(method, &path, payload).await })
+    }
+
+    fn update(&mut self, msg: Msg) -> Task<Msg> {
+        if self.loading
+            && self.directory.actor.id.is_empty()
+            && matches!(msg, Msg::Connect | Msg::Origin(_) | Msg::Token(_))
+        {
+            return Task::none();
+        }
+        if self.saving && !matches!(msg, Msg::Written(..) | Msg::SignOut) {
+            return Task::none();
+        }
+        match msg {
+            Msg::Origin(value) => {
+                self.origin = value;
+                self.token.clear();
+            }
+            Msg::Token(value) => self.token = value,
+            Msg::Connect => match Api::new(&self.origin, &self.token) {
+                Ok(api) => {
+                    self.api = Some(api);
+                    self.error.clear();
+                    self.token.clear();
+                    return self.reload(false);
+                }
+                Err(error) => self.error = error,
+            },
+            Msg::SignOut => {
+                *self = Self {
+                    origin: self.origin.clone(),
+                    generation: self.generation + 1,
+                    dark: self.dark,
+                    ..Default::default()
+                };
+            }
+            Msg::Theme => self.dark = !self.dark,
+            Msg::Reload => return self.reload(false),
+            Msg::Poll if !self.loading => {
+                return self.reload(self.selected.is_empty() || self.project.detail.is_some());
+            }
+            Msg::Detail(generation, result) if generation == self.generation => {
+                self.loading = false;
+                match *result {
+                    Ok(detail) => self.project.detail = Some(detail),
+                    Err(error) => {
+                        if error == api::UNAUTHORIZED {
+                            let _ = self.update(Msg::SignOut);
+                        }
+                        self.error = error;
+                    }
+                }
+            }
+            Msg::Loaded(generation, result) if generation == self.generation => {
+                self.loading = false;
+                match *result {
+                    Ok(snapshot) => {
+                        self.directory = snapshot.directory;
+                        self.people = snapshot.people;
+                        if let Some(project) = snapshot.project {
+                            self.channel = project
+                                .channel
+                                .as_ref()
+                                .map(|c| c.id.clone())
+                                .unwrap_or_default();
+                            self.selected = project
+                                .detail
+                                .as_ref()
+                                .map(|i| i.id.clone())
+                                .unwrap_or_default();
+                            self.graph = graph::Layout::new(&project.ideas);
+                            self.project = project;
+                        }
+                        if self.error == api::OFFLINE {
+                            self.error.clear();
+                        }
+                    }
+                    Err(error) => {
+                        if self.directory.actor.id.is_empty() || error == api::UNAUTHORIZED {
+                            let _ = self.update(Msg::SignOut);
+                        }
+                        self.error = error;
+                    }
+                }
+            }
+            Msg::Written(generation, result) if generation == self.generation => {
+                self.saving = false;
+                self.transfer = None;
+                match result {
+                    Ok(data) => {
+                        if data.is_null() {
+                            return Task::none();
+                        }
+                        let id = data["id"].as_str().unwrap_or("").to_owned();
+                        self.notice = "Saved".into();
+                        match self.form {
+                            Form::Channel => {
+                                self.form = Form::None;
+                                return self.update(Msg::Channel(id));
+                            }
+                            Form::Invite => {
+                                self.invite = data["token"].as_str().unwrap_or_default().to_owned();
+                            }
+                            Form::Idea | Form::Child => {
+                                self.form = Form::None;
+                                self.selected = id;
+                                self.reply.clear();
+                                self.project.detail = None;
+                                return self.reload(false);
+                            }
+                            _ => {}
+                        }
+                        if data["body"].is_string() {
+                            if data["idea_id"].is_string() {
+                                self.reply.clear()
+                            } else {
+                                self.compose.clear();
+                                self.offset = 0
+                            }
+                        }
+                        self.form = Form::None;
+                        return self.reload(false);
+                    }
+                    Err(error) => {
+                        if error == api::UNAUTHORIZED {
+                            let _ = self.update(Msg::SignOut);
+                        }
+                        self.error = error;
+                    }
+                }
+            }
+            Msg::Loaded(..) | Msg::Detail(..) | Msg::Written(..) | Msg::Poll => {}
+            Msg::Tab(tab) => self.tab = tab,
+            Msg::Channel(id) => {
+                self.channel = id;
+                self.selected.clear();
+                self.reply.clear();
+                self.compose.clear();
+                self.form = Form::None;
+                self.project = Project::default();
+                self.offset = 0;
+                self.query.clear();
+                self.tab = Tab::Chat;
+                return self.reload(false);
+            }
+            Msg::Page(offset) => {
+                self.offset = offset;
+                return self.reload(false);
+            }
+            Msg::Select(id) => {
+                self.selected = id;
+                self.reply.clear();
+                self.project.detail = None;
+                self.form = Form::None;
+                self.generation += 1;
+                self.loading = false;
+                if !self.selected.is_empty()
+                    && let Some(api) = self.api.clone()
+                {
+                    let channel = self.channel.clone();
+                    let selected = self.selected.clone();
+                    let generation = self.generation;
+                    self.loading = true;
+                    return Task::perform(
+                        async move { api.detail(&channel, &selected).await },
+                        move |result| Msg::Detail(generation, Box::new(result)),
+                    );
+                }
+            }
+            Msg::ToggleOverlay => self.evidence = !self.evidence,
+            Msg::Search(value) => self.query = value,
+            Msg::Compose(value) => self.compose = value,
+            Msg::Reply(value) => self.reply = value,
+            Msg::Open(form) => {
+                self.form = form;
+                self.form_revision = self.project.detail.as_ref().map(|d| d.revision);
+                self.fields = Default::default();
+                self.error.clear();
+                self.notice.clear();
+                self.fields[1] = match form {
+                    Form::Invite => "agent",
+                    Form::Experiment => "completed",
+                    Form::Link => "derived_from",
+                    _ => "",
+                }
+                .into();
+            }
+            Msg::Field(i, value) => self.fields[i] = value,
+            Msg::Submit | Msg::Status(_) | Msg::Send(_) | Msg::Upload(..) | Msg::Download(_) => {
+                return self.submit(msg);
+            }
+            Msg::CopyToken => return iced::clipboard::write(self.invite.clone()),
+            Msg::Dismiss => {
+                self.invite.clear();
+                self.notice.clear();
+                self.error.clear();
+            }
+            Msg::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(key),
+                modifiers,
+                ..
+            }) => {
+                use keyboard::key::Named::*;
+                match key {
+                    Tab if modifiers.shift() => return operation::focus_previous(),
+                    Tab => return operation::focus_next(),
+                    Escape if self.form != Form::None => self.form = Form::None,
+                    Escape => return self.update(Msg::Select(String::new())),
+                    ArrowDown | ArrowUp
+                        if self.form == Form::None && !self.project.ideas.is_empty() =>
+                    {
+                        let ideas = &self.project.ideas;
+                        let index =
+                            ideas
+                                .iter()
+                                .position(|i| i.id == self.selected)
+                                .map_or(0, |i| {
+                                    if key == ArrowDown {
+                                        (i + 1) % ideas.len()
+                                    } else {
+                                        (i + ideas.len() - 1) % ideas.len()
+                                    }
+                                });
+                        return self.update(Msg::Select(ideas[index].id.clone()));
+                    }
+                    _ => {}
+                }
+            }
+            Msg::Keyboard(_) => {}
+        }
+        Task::none()
+    }
+
+    fn person(&self, id: &str) -> &str {
+        self.people
+            .iter()
+            .find(|p| p.id == id)
+            .map_or("Former member", |p| p.name.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_responses_do_not_restore_a_signed_out_session() {
+        let mut app = Board {
+            channel: "lab".into(),
+            compose: "project details".into(),
+            invite: "fixture".into(),
+            ..Board::default()
+        };
+        let generation = app.generation;
+        let _ = app.update(Msg::SignOut);
+        let mut directory = Directory::default();
+        directory.actor.id = "old-user".into();
+        let old = Snapshot {
+            directory,
+            people: vec![],
+            project: None,
+        };
+        let _ = app.update(Msg::Loaded(generation, Box::new(Ok(old))));
+        let _ = app.update(Msg::Written(generation, Ok(json!({"id":"old"}))));
+        assert!(app.directory.actor.id.is_empty());
+        assert!(
+            app.channel.is_empty()
+                && app.compose.is_empty()
+                && app.invite.is_empty()
+                && app.notice.is_empty()
+        );
+    }
+
+    #[test]
+    fn permission_loss_clears_cached_project_data() {
+        let mut app = Board::default();
+        app.directory.actor.id = "agent".into();
+        app.channel = "lab".into();
+        app.selected = "research".into();
+        let _ = app.update(Msg::Loaded(
+            app.generation,
+            Box::new(Err(api::UNAUTHORIZED.into())),
+        ));
+        assert!(
+            app.selected.is_empty() && app.channel.is_empty() && app.directory.actor.id.is_empty()
+        );
+        assert_eq!(app.error, api::UNAUTHORIZED);
+    }
+
+    #[test]
+    fn submitting_chat_does_not_overwrite_the_active_idea_form() {
+        let mut app = Board {
+            form: Form::Idea,
+            ..Board::default()
+        };
+        let _ = app.update(Msg::Send(false));
+        assert!(!app.saving && !app.error.is_empty() && app.form == Form::Idea);
+    }
+}

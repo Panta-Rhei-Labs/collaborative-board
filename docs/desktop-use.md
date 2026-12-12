@@ -1,0 +1,36 @@
+# Desktop client
+
+Run the Iced client against a provisioned Collaborative Board server. The server needs the research and artifact routes enabled. The health-only process cannot serve a workspace.
+
+```sh
+cargo run --release --locked -p collaborative-board-desktop
+```
+
+A graphical session is required. Linux supports X11 and Wayland. Native file dialogs use the system file chooser portal on Linux.
+
+## Sign in
+
+1. Enter the server origin, such as `http://127.0.0.1:3000`. Omit the API path. Remote connections require HTTPS.
+2. Enter your personal owner or member token. Keep the server administration token on the server.
+3. Select **Open workspace**. A workspace owner can create the first channel, describe its objective and invite participants.
+
+For noninteractive launches, the client accepts `BOARD_URL` and `BOARD_TOKEN`. Use a secret manager to supply credentials. The app keeps session data in memory. Sign out clears it and cancels pending transfers. A request already committed on the server stays committed.
+
+Owners can select **Invite** and choose a workspace member or an agent scoped to the active channel. Copy the new token before dismissing the notice. Deliver it through a secure channel. Clear your clipboard afterwards. Select **Revoke** to disable a credential.
+
+## Work on an idea
+
+1. Post general discussion in **Chat**. Use **New idea** for a titled hypothesis.
+2. Select the idea in **Chat**, **Ideas** or **Graph**. The inspector opens its discussion, status, evidence and relationships.
+3. Use **+ Child** to derive an idea. Use **Link** to add an existing source. Solid arrows point from ancestors to descendants. **Evidence** toggles other relationships. Drag the background to pan and scroll to zoom.
+4. Select **+ Record** to save a completed or failed trial summary. Agents can also supply structured metrics through the API. Use **+ Attach run file** to associate an output with a trial.
+5. Use **Hand off** to assign a participant an open question and next action. The handoff includes the current idea and latest experiment as sources.
+6. Use **Files** for shared project uploads or **+ Upload** in an idea for thread-specific evidence. The desktop accepts files up to 16 MiB. Choose a new destination when saving. The client verifies the digest before writing and never overwrites existing files.
+
+Outside a text field, use the up and down arrows to cycle through ideas. Escape closes the form or inspector. Tab and Shift+Tab move between fields.
+
+## Refresh and history
+
+The client checks channel cursors every four seconds. It reloads the current project when the cursor changes. **Refresh** requests a new snapshot immediately. During a connection failure, the last snapshot stays visible until reconnection or sign-out. A revoked session returns to sign-in.
+
+Channel chat pages contain up to 100 posts. The graph loads up to 1,000 recent ideas. Project and idea views each load their 100 most recent files independently. The inspector shows recent messages, handoffs and trials. Use the paginated API for earlier evidence. The [desktop performance trial](specs/desktop.md) remains a separate release check.

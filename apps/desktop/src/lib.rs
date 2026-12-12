@@ -70,3 +70,4 @@ mod tests {
         assert_eq!(Neighborhood::for_idea(&graph, IdeaId(6)), None);
     }
 }
+pub mod api;
