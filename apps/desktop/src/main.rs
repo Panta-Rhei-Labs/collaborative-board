@@ -70,6 +70,7 @@ enum Msg {
     Open(Form),
     Field(usize, String),
     Submit,
+    CloseStatus,
     Status(String),
     Compose(String),
     Reply(String),
@@ -104,6 +105,7 @@ struct Board {
     query: String,
     dark: bool,
     account_open: bool,
+    status_picker: view::StatusPicker,
     evidence: bool,
     generation: u64,
     loading: bool,
@@ -280,6 +282,12 @@ impl Board {
         {
             return Task::none();
         }
+        if matches!(
+            msg,
+            Msg::CloseStatus | Msg::Channel(_) | Msg::Select(_) | Msg::Open(_) | Msg::Status(_)
+        ) {
+            self.status_picker = view::StatusPicker::default();
+        }
         if self.saving
             && !matches!(
                 msg,
@@ -292,6 +300,7 @@ impl Board {
             self.account_open = false;
         }
         match msg {
+            Msg::CloseStatus => {}
             Msg::Account => self.account_open = !self.account_open,
             Msg::Origin(value) => {
                 self.origin = value;
@@ -533,6 +542,19 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_the_status_dropdown_keeps_the_reply_draft() {
+        let mut app = Board {
+            selected: "current".into(),
+            reply: "draft".into(),
+            ..Board::default()
+        };
+        let _ = app.update(Msg::CloseStatus);
+        assert_eq!(app.selected, "current");
+        assert_eq!(app.reply, "draft");
+        assert!(!app.saving);
+    }
 
     #[test]
     fn account_controls_preserve_the_open_thread_and_draft() {

@@ -1,7 +1,7 @@
 use super::column;
 use super::*;
 use iced::widget::{
-    pick_list,
+    combo_box,
     scrollable::{Direction, Scrollbar},
 };
 
@@ -21,6 +21,14 @@ const STATES: [Status; 5] = [
     Status("rejected", "Rejected"),
     Status("inconclusive", "Inconclusive"),
 ];
+
+pub(crate) struct StatusPicker(combo_box::State<Status>);
+
+impl Default for StatusPicker {
+    fn default() -> Self {
+        Self(combo_box::State::new(STATES.to_vec()))
+    }
+}
 
 fn link_row<'a>(name: &'a str, id: &str) -> El<'a> {
     button(
@@ -54,18 +62,31 @@ fn relation_name(relation: &str, incoming: bool) -> String {
 impl Board {
     pub(super) fn inspector<'a>(&'a self, idea: &'a Idea) -> El<'a> {
         let selected = STATES.into_iter().find(|state| state.0 == idea.status);
-        let status = pick_list(STATES, selected, |state| Msg::Status(state.0.into()))
-            .placeholder("Status")
-            .padding([6, 8])
-            .text_size(13)
-            .style(|theme: &Theme, state| {
-                let mut style = pick_list::default(theme, state);
-                style.border = style.border.rounded(6).color(style::line(theme));
-                if state == pick_list::Status::Active {
-                    style.background = theme.palette().text.scale_alpha(0.06).into();
-                }
-                style
-            });
+        let status = combo_box(
+            &self.status_picker.0,
+            "Status",
+            selected.as_ref(),
+            |state| Msg::Status(state.0.into()),
+        )
+        .on_close(Msg::CloseStatus)
+        .icon(text_input::Icon {
+            font: Font::DEFAULT,
+            code_point: '▾',
+            size: Some(13.into()),
+            spacing: 4.,
+            side: text_input::Side::Right,
+        })
+        .width(118)
+        .padding([6, 8])
+        .size(13)
+        .input_style(|theme: &Theme, state| {
+            let mut input = style::input(theme, state);
+            if state == text_input::Status::Active {
+                input.border = input.border.color(style::line(theme));
+                input.background = theme.palette().text.scale_alpha(0.06).into();
+            }
+            input
+        });
         let header = row![
             label("IDEA THREAD"),
             space().width(Fill),

@@ -1,6 +1,7 @@
 mod sidebar;
 mod style;
 mod thread;
+pub(crate) use thread::StatusPicker;
 
 use crate::icons::{Icon, avatar, icon};
 use crate::{Board, Form, Msg, Tab, graph::Graph};
