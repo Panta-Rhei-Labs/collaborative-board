@@ -167,9 +167,23 @@ class SupabaseProjects(
         )["id"]
         self.a_id, self.a = self.owner.agent(self.channel, "A")
 
+    def join_member(self, invitation: dict) -> Client:
+        member = signup()
+        member.api("/session", {"invite_token": invitation["token"]})
+        return member
+
     def test_invite_claim_and_revocation(self) -> None:
         """Only an unbound Auth identity can claim a member invitation, once."""
         invite = self.owner.api("/principals", {"role": "member", "name": "Colleague"})
+        self.assertIs(self.owner.principals()[invite["id"]]["pending"], True)
+        grant = {
+            "role": "agent",
+            "name": "Unsafe",
+            "channel_id": self.channel,
+            "sponsor_id": invite["id"],
+        }
+        self.owner.api("/principals", grant, status=(404,))
+        self.owner.api(f"/principals/{invite['id']}/rotate", {}, status=(404,))
         claim = {"invite_token": invite["token"]}
         board(invite["token"]).api("/channels", status=(401,))
         self.a.api("/session", {}, status=(401,))
