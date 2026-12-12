@@ -61,8 +61,7 @@ impl Board {
                     Icon::Theme,
                     if self.dark { "Light" } else { "Dark" },
                     Msg::Theme
-                )
-                .style(Button::Outlined.style()),
+                ),
             ]
             .align_y(Vertical::Center)
         ]
@@ -210,6 +209,7 @@ impl Board {
             .into()
         } else {
             tool(Icon::Plus, "Use a team invitation", Msg::ToggleInvitation)
+                .style(Button::Ghost.style())
                 .padding([4, 0])
                 .into()
         };

@@ -17,6 +17,10 @@ pub(crate) enum Icon {
     Handoff,
     Upload,
     Attach,
+    Activity,
+    Setup,
+    Revoke,
+    Download,
     Refresh,
     Layers,
     SignOut,
@@ -35,16 +39,22 @@ pub(crate) enum Icon {
 
 enum Mark {
     Symbol(Icon),
+    Inverted(Icon),
     Human,
     Agent,
     Unknown,
 }
 
 pub(crate) fn icon<'a>(kind: Icon) -> Element<'a, Msg> {
-    canvas::Canvas::new(Mark::Symbol(kind))
-        .width(16)
-        .height(16)
-        .into()
+    symbol(Mark::Symbol(kind))
+}
+
+pub(crate) fn inverted_icon<'a>(kind: Icon) -> Element<'a, Msg> {
+    symbol(Mark::Inverted(kind))
+}
+
+fn symbol<'a>(mark: Mark) -> Element<'a, Msg> {
+    canvas::Canvas::new(mark).width(16).height(16).into()
 }
 
 pub(crate) fn avatar<'a>(role: &str, size: f32) -> Element<'a, Msg> {
@@ -112,11 +122,11 @@ impl Mark {
                     frame.fill(&badge, Color { a: 0.11, ..text });
                     (text, 1.)
                 }
-                Self::Symbol(Icon::Send) => (background, 1.5),
+                Self::Inverted(_) => (background, 1.5),
                 Self::Symbol(_) => (text, 1.3),
             };
             let path = Path::new(|p| match self {
-                Self::Symbol(kind) => kind.draw_path(p),
+                Self::Symbol(kind) | Self::Inverted(kind) => kind.draw_path(p),
                 Self::Human => {
                     p.circle(Point::new(8., 5.8), 2.5);
                     p.move_to(Point::new(3.6, 13.5));
@@ -186,7 +196,7 @@ impl Icon {
         let at = Point::new;
         if matches!(
             self,
-            Check | Rejected | Proposed | Inconclusive | Progress | Theme
+            Check | Rejected | Proposed | Inconclusive | Progress | Theme | Revoke
         ) {
             p.circle(at(8., 8.), 6.25);
         }
@@ -255,6 +265,20 @@ impl Icon {
                 p.line_to(at(7., 10.));
                 p.bezier_curve_to(at(5., 12.), at(4., 10.), at(6., 8.));
                 p.line_to(at(9., 5.));
+            }
+            Activity => line(p, &[(1, 8), (4, 8), (6, 2), (10, 14), (12, 8), (15, 8)]),
+            Setup => {
+                for (x, y) in [(6, 5), (10, 11)] {
+                    line(p, &[(2, y), (x - 2, y)]);
+                    p.circle(at(x as f32, y as f32), 2.);
+                    line(p, &[(x + 2, y), (14, y)]);
+                }
+            }
+            Revoke => line(p, &[(4, 4), (12, 12)]),
+            Download => {
+                line(p, &[(4, 6), (8, 10), (12, 6)]);
+                line(p, &[(8, 2), (8, 10)]);
+                line(p, &[(2, 10), (2, 13), (14, 13), (14, 10)]);
             }
             Refresh => {
                 line(p, &[(14, 2), (14, 6), (10, 6)]);

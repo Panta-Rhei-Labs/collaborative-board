@@ -59,47 +59,68 @@ pub(super) fn raised<'a>(content: impl Into<super::El<'a>>) -> super::El<'a> {
         .into()
 }
 
+pub(super) fn inset(theme: &Theme) -> container::Style {
+    container::background(tone(theme, color!(0xededed), color!(0x151515)))
+        .border(Border::default().rounded(9))
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Button {
     Primary,
     Outlined,
+    Selected,
     Ghost,
 }
 
 impl Button {
     pub(super) fn style(self) -> impl Fn(&Theme, button::Status) -> button::Style {
+        use button::Status::*;
         move |theme, status| {
             let p = theme.palette();
-            let hover = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            let soft = tone(theme, color!(0xe5e5e5), color!(0x393939));
+            let edge = Border::default().rounded(8).width(1).color(line(theme));
             let mut style = button::Style {
                 text_color: p.text,
-                border: Border::default().rounded(6),
+                border: edge,
                 ..Default::default()
             };
-            match self {
+            if status == Disabled {
+                style.text_color = tone(theme, color!(0x595959), color!(0xbdbdbd));
+                return style.with_background(tone(theme, color!(0xeaeaea), color!(0x383838)));
+            }
+            let hover = tone(theme, color!(0xf0f0f0), color!(0x393939));
+            let pressed = tone(theme, color!(0xe2e2e2), color!(0x484848));
+            let fill = match self {
                 Self::Primary => {
                     style.text_color = p.background;
-                    style.background = Some(
-                        if hover {
-                            tone(theme, color!(0x363636), color!(0xcdcdcd))
-                        } else {
-                            p.text
-                        }
-                        .into(),
-                    );
+                    style.border.width = 0.;
+                    match status {
+                        Hovered => tone(theme, color!(0x363636), color!(0xd8d8d8)),
+                        Pressed => tone(theme, color!(0x505050), color!(0xc5c5c5)),
+                        _ => p.text,
+                    }
                 }
-                Self::Outlined => {
-                    style.background = Some(if hover { soft } else { p.background }.into());
-                    style.border = style.border.width(1).color(line(theme));
+                Self::Ghost => {
+                    style.border.width = 0.;
+                    match status {
+                        Hovered => hover,
+                        Pressed => pressed,
+                        _ => return style,
+                    }
                 }
-                Self::Ghost if hover => style.background = Some(soft.into()),
-                Self::Ghost => {}
-            }
-            if status == button::Status::Disabled {
-                style.background = Some(tone(theme, color!(0x9c9c9c), color!(0x858585)).into());
-            }
-            style
+                Self::Outlined | Self::Selected => {
+                    if matches!(self, Self::Selected) {
+                        style.border.color = p.text;
+                    } else if status != Active {
+                        style.border.color = tone(theme, color!(0xababab), color!(0x777777));
+                    }
+                    match status {
+                        Hovered => hover,
+                        Pressed => pressed,
+                        _ => tone(theme, Color::WHITE, color!(0x2b2b2b)),
+                    }
+                }
+            };
+            style.with_background(fill)
         }
     }
 }
@@ -110,4 +131,31 @@ pub(super) fn input(theme: &Theme, status: text_input::Status) -> text_input::St
     style.selection = theme.palette().text.scale_alpha(0.24);
     style.placeholder = muted(theme).color.unwrap_or(theme.palette().text);
     style
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use button::Status::{Active, Disabled, Hovered, Pressed};
+
+    #[test]
+    fn actions_keep_visible_boundaries_and_feedback_in_both_themes() {
+        for theme in [Theme::Light, Theme::Dark] {
+            let secondary = Button::Outlined.style();
+            let idle = secondary(&theme, Active);
+            assert!(idle.border.width > 0.);
+            assert_ne!(
+                idle.border.color,
+                Button::Selected.style()(&theme, Active).border.color
+            );
+            assert_eq!(Button::Ghost.style()(&theme, Active).background, None);
+            for role in [Button::Primary, Button::Outlined] {
+                let style = role.style();
+                let fill = |state| style(&theme, state).background;
+                assert_ne!(fill(Active), fill(Hovered));
+                assert_ne!(fill(Hovered), fill(Pressed));
+                assert_ne!(fill(Active), fill(Disabled));
+            }
+        }
+    }
 }

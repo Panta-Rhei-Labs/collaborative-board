@@ -1,5 +1,5 @@
 //! Connection examples contain an environment variable reference, never a credential.
-use super::{BOLD, Button, El, action, avatar, label, style};
+use super::{BOLD, Button, El, action, avatar, label, segments, style};
 use crate::{Board, Msg, api};
 use iced::{
     Fill, Font,
@@ -107,7 +107,7 @@ pub(crate) fn setup<'a>(board: &'a Board, person: &'a api::Person) -> El<'a> {
         if token_available(board, person) {
             warning = warning
                 .push(note("Save this token before leaving setup. The desktop discards its copy when you leave."))
-                .push(action("Copy token", Msg::CopyToken, true));
+                .push(action("Copy token", Msg::CopyToken, Button::Primary));
         }
         return container(warning).padding(24).into();
     };
@@ -115,12 +115,7 @@ pub(crate) fn setup<'a>(board: &'a Board, person: &'a api::Person) -> El<'a> {
         .into_iter()
         .find(|name| *name == board.setup_format)
         .unwrap_or(FORMATS[0]);
-    let tabs = row(FORMATS.into_iter().map(|name| {
-        action(name, Msg::SetupFormat(name.into()), name == active)
-            .padding([7, 8])
-            .into()
-    }))
-    .spacing(4);
+    let tabs = segments(FORMATS.map(|name| (name, Msg::SetupFormat(name.into()), name == active)));
     let (hint, snippet) = connection.config(active);
     let details = column![
         step("2", "Configure your MCP client"),
@@ -153,9 +148,15 @@ fn credentials<'a>(board: &'a Board, person: &'a api::Person, variable: &str) ->
         .find(|channel| person.channel_id.as_ref() == Some(&channel.id));
     let access = super::agents::access(person);
     let mut card = column![
-        row![avatar("agent", 32.), text(&person.name).font(BOLD).size(16)]
-            .align_y(Vertical::Center)
-            .spacing(10),
+        row![
+            avatar("agent", 32.),
+            text(&person.name)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .font(BOLD)
+                .size(16)
+        ]
+        .align_y(Vertical::Center)
+        .spacing(10),
         note(channel.map_or_else(|| access.to_owned(), |c| format!("{access} · #{}", c.name))),
         rule::horizontal(1),
         step("1", "Save the token"),
@@ -168,12 +169,12 @@ fn credentials<'a>(board: &'a Board, person: &'a api::Person, variable: &str) ->
         card = card
             .push(note("Leaving setup discards this copy. Save the token before copying settings, then clear your clipboard."))
             .push(row![
-                action("Copy token", Msg::CopyToken, true),
-                action("Discard copy", Msg::Dismiss, false)
-            ].spacing(4))
+                action("Copy token", Msg::CopyToken, Button::Primary),
+                action("Discard copy", Msg::Dismiss, Button::Outlined)
+            ].spacing(6).wrap())
             .push(rule::horizontal(1))
             .push(note("Test MCP access from here. This updates last use."))
-            .push(action("Check access", Msg::CheckAgent(person.id.clone()), false).style(Button::Outlined.style()));
+            .push(action("Check access", Msg::CheckAgent(person.id.clone()), Button::Outlined));
     } else {
         card = card.push(note(
             "Use the latest saved token. If it was lost, ask the workspace owner to rotate it.",
@@ -205,9 +206,7 @@ fn sample<'a>(value: String, caption: &'static str, code: bool) -> El<'a> {
     } else {
         text(value.clone()).size(14)
     };
-    let copy = action(caption, Msg::CopyConfig(value), false)
-        .style(Button::Outlined.style())
-        .padding([6, 10]);
+    let copy = action(caption, Msg::CopyConfig(value), Button::Outlined).padding([6, 10]);
     container(column![body, row![space().width(Fill), copy]].spacing(8))
         .width(Fill)
         .padding(14)

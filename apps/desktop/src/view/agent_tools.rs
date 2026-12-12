@@ -1,5 +1,5 @@
 //! Read-only explorer for the authenticated server's MCP catalogue.
-use super::{Board, Button, El, Icon, Msg, action, icon, label, style};
+use super::{Board, Button, El, Icon, Msg, icon, label, segments, style};
 use iced::{
     Fill, Font,
     alignment::Vertical,
@@ -91,7 +91,7 @@ pub(super) fn explorer(board: &Board) -> El<'_> {
         };
         list = list.push(text(message).size(14).style(style::muted));
     }
-    let mut controls = row![
+    let controls = row![
         text_input("Search tools or routes", &board.tool_query)
             .on_input(Msg::ToolQuery)
             .style(style::input)
@@ -101,13 +101,14 @@ pub(super) fn explorer(board: &Board) -> El<'_> {
     ]
     .spacing(6)
     .align_y(Vertical::Center);
-    for (value, name) in [("", "All"), ("read", "Read"), ("write", "Write")] {
-        controls = controls.push(action(
+    let filters = [("", "All"), ("read", "Read"), ("write", "Write")];
+    let controls = controls.push(segments(filters.map(|(value, name)| {
+        (
             name,
             Msg::ToolFilter(value.into()),
             board.tool_filter == value,
-        ));
-    }
+        )
+    })));
     let headings = row![
         label(format!("TOOLS   {count} / {}", board.agent_tools.len())).width(Fill),
         label("ACTION").width(80),

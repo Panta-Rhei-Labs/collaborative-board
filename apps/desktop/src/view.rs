@@ -9,7 +9,7 @@ mod style;
 mod thread;
 pub(crate) use thread::StatusPicker;
 
-use crate::icons::{Icon, avatar, icon};
+use crate::icons::{Icon, avatar, icon, inverted_icon};
 use crate::{Board, Form, Msg, Tab, graph::Graph};
 use collaborative_board_desktop::api::{File, Idea, Post};
 use iced::{
@@ -43,29 +43,77 @@ fn label<'a>(s: impl Into<String>) -> Text<'a> {
 fn title<'a>(s: &'a str) -> Text<'a> {
     text(s).font(SERIF).size(25)
 }
-fn action<'a>(s: impl Into<String>, msg: Msg, active: bool) -> button::Button<'a, Msg> {
+fn action<'a>(
+    s: impl Into<String>,
+    msg: impl Into<Option<Msg>>,
+    role: Button,
+) -> button::Button<'a, Msg> {
     button(text(s.into()).size(14))
-        .on_press(msg)
-        .padding([7, 10])
-        .style(
-            if active {
-                Button::Primary
-            } else {
-                Button::Ghost
-            }
-            .style(),
-        )
+        .on_press_maybe(msg.into())
+        .padding([8, 12])
+        .style(role.style())
 }
 
 fn tool<'a>(kind: Icon, name: &'static str, msg: Msg) -> button::Button<'a, Msg> {
+    icon_button(kind, name, msg, Button::Outlined)
+}
+
+fn icon_button<'a>(
+    kind: Icon,
+    name: &'static str,
+    msg: Msg,
+    role: Button,
+) -> button::Button<'a, Msg> {
+    let glyph = if matches!(role, Button::Primary) {
+        inverted_icon(kind)
+    } else {
+        icon(kind)
+    };
     button(
-        row![icon(kind), text(name).size(13)]
+        row![glyph, text(name).size(14)]
             .spacing(6)
             .align_y(Vertical::Center),
     )
     .on_press(msg)
-    .padding([7, 8])
-    .style(Button::Ghost.style())
+    .padding([8, 10])
+    .style(role.style())
+}
+
+fn choice<'a>(name: impl Into<String>, msg: Msg, selected: bool) -> button::Button<'a, Msg> {
+    let mut content = row![
+        text(name.into())
+            .wrapping(text::Wrapping::WordOrGlyph)
+            .size(14)
+            .width(Fill)
+    ]
+    .spacing(6)
+    .align_y(Vertical::Center);
+    let role = if selected {
+        content = content.push(icon(Icon::Check));
+        Button::Selected
+    } else {
+        Button::Outlined
+    };
+    button(content)
+        .width(Fill)
+        .padding([8, 11])
+        .style(role.style())
+        .on_press(msg)
+}
+
+fn segments<'a>(options: impl IntoIterator<Item = (&'static str, Msg, bool)>) -> El<'a> {
+    let items = options.into_iter().map(|(name, msg, selected)| {
+        let role = if selected {
+            Button::Outlined
+        } else {
+            Button::Ghost
+        };
+        action(name, msg, role).padding([6, 8]).into()
+    });
+    container(row(items).spacing(2))
+        .padding(3)
+        .style(style::inset)
+        .into()
 }
 
 fn clip(s: &str, max: usize) -> String {
@@ -126,7 +174,7 @@ impl Board {
         if member_token {
             notice = notice
                 .push(text("Token created. Copy before dismissing.").size(14))
-                .push(action("Copy token", Msg::CopyToken, true));
+                .push(action("Copy token", Msg::CopyToken, Button::Primary));
         } else if !self.error.is_empty() {
             notice = notice.push(text(&self.error).size(14)).push(tool(
                 Icon::Refresh,
@@ -143,7 +191,7 @@ impl Board {
             } else {
                 Msg::DismissError
             },
-            false,
+            Button::Outlined,
         )));
         screen.into()
     }
@@ -157,10 +205,11 @@ impl Board {
             })]
             .spacing(18);
             if self.directory.actor.role == "owner" && !self.loading {
-                empty = empty.push(action(
-                    "+ Create your first channel",
+                empty = empty.push(icon_button(
+                    Icon::Plus,
+                    "Create your first channel",
                     Msg::Open(Form::Channel),
-                    true,
+                    Button::Primary,
                 ))
             }
             return container(empty).center(Fill).into();
@@ -208,7 +257,16 @@ impl Board {
         let head = column![
             row![
                 title(&channel.name).width(Fill),
-                action("+ New idea", Msg::Open(Form::Idea), true)
+                icon_button(
+                    Icon::Plus,
+                    "New idea",
+                    Msg::Open(Form::Idea),
+                    if matches!(self.tab, Tab::Agents | Tab::Files) || self.form != Form::None {
+                        Button::Outlined
+                    } else {
+                        Button::Primary
+                    }
+                )
             ]
             .spacing(8)
             .align_y(Vertical::Center),
@@ -219,7 +277,10 @@ impl Board {
                 tabs,
                 space().width(Fill),
                 if compact {
-                    tool(Icon::Refresh, "", Msg::Reload).padding(4)
+                    button(icon(Icon::Refresh))
+                        .padding(7)
+                        .on_press(Msg::Reload)
+                        .style(Button::Outlined.style())
                 } else {
                     tool(Icon::Refresh, "Refresh", Msg::Reload)
                 }
@@ -247,8 +308,7 @@ impl Board {
                         "Evidence"
                     },
                     Msg::ToggleOverlay,
-                )
-                .style(Button::Outlined.style());
+                );
                 let controls = row![
                     evidence,
                     space().width(Fill),
@@ -272,7 +332,7 @@ impl Board {
     fn chat(&self) -> El<'_> {
         let mut history = column![].spacing(14).padding(20).width(Fill);
         if let Some(offset) = self.project.older {
-            history = history.push(action("Older posts", Msg::Page(offset), false))
+            history = history.push(action("Older posts", Msg::Page(offset), Button::Outlined))
         }
         if self.project.posts.is_empty() {
             history = history.push(text("Start the project conversation below."));
@@ -281,7 +341,7 @@ impl Board {
             history = history.push(self.post(post));
         }
         if self.offset != 0 {
-            history = history.push(action("Latest posts", Msg::Page(0), false));
+            history = history.push(action("Latest posts", Msg::Page(0), Button::Outlined));
         }
         if !self.project.ideas.is_empty() {
             history = history
@@ -354,10 +414,14 @@ impl Board {
             });
         let composer = row![
             editor,
-            button(icon(Icon::Send))
-                .on_press_maybe(send)
-                .padding(7)
-                .style(Button::Primary.style())
+            button(if send.is_some() {
+                inverted_icon(Icon::Send)
+            } else {
+                icon(Icon::Send)
+            })
+            .on_press_maybe(send)
+            .padding(7)
+            .style(Button::Primary.style())
         ]
         .spacing(6)
         .align_y(Vertical::Center);
@@ -437,10 +501,11 @@ impl Board {
     }
 
     fn files(&self) -> El<'_> {
-        let mut list = column![action(
-            "+ Upload shared file",
+        let mut list = column![icon_button(
+            Icon::Upload,
+            "Upload shared file",
             Msg::Upload(None, None),
-            true
+            Button::Primary
         )]
         .padding(18)
         .spacing(12);
@@ -464,7 +529,7 @@ impl Board {
                         .iter()
                         .find(|i| i.id == *id)
                         .map_or("Open idea", |idea| idea.title.as_str());
-                    list = list.push(action(title, Msg::Select(id.clone()), false));
+                    list = list.push(thread::link_row(title, id));
                 }
                 list = list.push(self.file(file));
             }
@@ -475,7 +540,9 @@ impl Board {
     fn file<'a>(&self, file: &'a File) -> El<'a> {
         if let Some(uri) = &file.external_uri {
             return column![
-                text(&file.filename).size(14),
+                text(&file.filename)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .size(14),
                 label("EXTERNAL REFERENCE"),
                 text(uri).size(13)
             ]
@@ -487,7 +554,9 @@ impl Board {
             .map_or(String::new(), |id| format!(" · run {}", clip(id, 8)));
         row![
             column![
-                text(&file.filename).size(14),
+                text(&file.filename)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .size(14),
                 label(format!(
                     "{} B · {}{}",
                     file.size.unwrap_or_default(),
@@ -496,7 +565,7 @@ impl Board {
                 ))
             ]
             .width(Fill),
-            action("Save", Msg::Download(file.clone()), false)
+            tool(Icon::Download, "Save", Msg::Download(file.clone()))
         ]
         .align_y(Vertical::Center)
         .spacing(6)
@@ -516,7 +585,7 @@ impl Board {
             row![
                 label("WORKSPACE"),
                 space().width(Fill),
-                action("Cancel", Msg::Open(Form::None), false)
+                action("Cancel", Msg::Open(Form::None), Button::Outlined)
             ]
             .align_y(Vertical::Center)
         ]
@@ -544,14 +613,14 @@ impl Board {
                 form = form
                     .push(title("Record experiment"))
                     .push(input(0, "Result summary"))
-                    .push(row![
-                        action(
+                    .push(segments([
+                        (
                             "Completed",
                             Msg::Field(1, "completed".into()),
-                            b == "completed"
+                            b == "completed",
                         ),
-                        action("Failed", Msg::Field(1, "failed".into()), b == "failed")
-                    ])
+                        ("Failed", Msg::Field(1, "failed".into()), b == "failed"),
+                    ]))
             }
             Form::Invite => {
                 form = form
@@ -562,14 +631,11 @@ impl Board {
                             .size(14)
                             .style(style::muted),
                     )
-                    .push(
-                        action(
-                            "Connect a project agent",
-                            Msg::Agents(crate::AgentPage::Create),
-                            false,
-                        )
-                        .style(Button::Outlined.style()),
-                    )
+                    .push(action(
+                        "Connect a project agent",
+                        Msg::Agents(crate::AgentPage::Create),
+                        Button::Outlined,
+                    ))
             }
             Form::Handoff | Form::Revoke => {
                 let handoff = self.form == Form::Handoff;
@@ -594,7 +660,7 @@ impl Board {
                             p.role != "owner"
                         }
                 }) {
-                    form = form.push(action(
+                    form = form.push(choice(
                         format!("{} · {}", person.name, person.role),
                         Msg::Field(0, person.id.clone()),
                         a == &person.id,
@@ -611,7 +677,7 @@ impl Board {
                     "replicates",
                     "related_to",
                 ] {
-                    form = form.push(action(
+                    form = form.push(choice(
                         relation.replace('_', " "),
                         Msg::Field(1, relation.into()),
                         b == relation,
@@ -619,7 +685,7 @@ impl Board {
                 }
                 form = form.push(label("SOURCE IDEA"));
                 for idea in self.project.ideas.iter().filter(|i| i.id != self.selected) {
-                    form = form.push(action(
+                    form = form.push(choice(
                         &idea.title,
                         Msg::Field(0, idea.id.clone()),
                         a == &idea.id,
@@ -636,9 +702,11 @@ impl Board {
             _ => "Save",
         };
         let ready = !a.trim().is_empty() && (self.form != Form::Handoff || !c.trim().is_empty());
-        if ready {
-            form = form.push(action(confirm, Msg::Submit, true));
-        }
+        form = form.push(action(
+            confirm,
+            ready.then_some(Msg::Submit),
+            Button::Primary,
+        ));
         scrollable(form).width(THREAD_WIDTH).height(Fill).into()
     }
 }
