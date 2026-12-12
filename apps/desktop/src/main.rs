@@ -15,7 +15,7 @@ use std::time::Duration;
 
 fn main() -> iced::Result {
     iced::application(Board::boot, Board::update, Board::view)
-        .title("Collaborative Board")
+        .title("Collaboration Board")
         .window(iced::window::Settings {
             size: iced::Size::new(1300., 820.),
             min_size: Some(iced::Size::new(1020., 600.)),

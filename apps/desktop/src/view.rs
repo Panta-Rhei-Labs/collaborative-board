@@ -1,4 +1,6 @@
 mod auth;
+mod meadow;
+use meadow::Meadow;
 mod sidebar;
 mod style;
 mod thread;
@@ -605,69 +607,5 @@ impl Board {
             form = form.push(action(confirm, Msg::Submit, true));
         }
         scrollable(form).width(THREAD_WIDTH).height(Fill).into()
-    }
-}
-
-struct Landscape;
-
-impl canvas::Program<Msg> for Landscape {
-    type State = ();
-    fn draw(
-        &self,
-        _: &(),
-        renderer: &iced::Renderer,
-        theme: &Theme,
-        bounds: iced::Rectangle,
-        _: iced::mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let unit = (bounds.width / 96.).ceil().max(1.);
-        let rows = (bounds.height / unit).ceil() as usize;
-        let mut layers: [Vec<iced::Point>; 4] = Default::default();
-        for x in 0..96 {
-            let u = x as f32;
-            let far = rows as f32 * (0.44 + 0.24 * (u / 13.).cos() + 0.07 * (u / 3.).sin());
-            let near = rows as f32 * (0.65 + 0.21 * (u / 10. + 2.).cos() + 0.05 * u.sin());
-            for y in 0..rows {
-                let v = y as f32;
-                let waterfall = (65..71).contains(&x) && v >= near;
-                let shade = if waterfall {
-                    if (x * 7 + y) % 5 == 0 { 1 } else { 0 }
-                } else if v >= near {
-                    if v < near + 1. || (x * 3 + y * 7) % 11 == 0 {
-                        2
-                    } else {
-                        3
-                    }
-                } else if v >= far {
-                    1
-                } else if (u - 17.).powi(2) + (v - 5.).powi(2) < 10. {
-                    3
-                } else {
-                    0
-                };
-                layers[shade].push(iced::Point::new(u * unit, v * unit));
-            }
-        }
-        let shades = if theme.extended_palette().is_dark {
-            [0.07, 0.28, 0.47, 0.72]
-        } else {
-            [0.045, 0.33, 0.7, 0.95]
-        };
-        for (layer, alpha) in layers.into_iter().zip(shades) {
-            let pixels = canvas::Path::new(|path| {
-                for point in layer {
-                    path.rectangle(point, iced::Size::new(unit, unit))
-                }
-            });
-            frame.fill(
-                &pixels,
-                Color {
-                    a: alpha,
-                    ..theme.palette().text
-                },
-            );
-        }
-        vec![frame.into_geometry()]
     }
 }

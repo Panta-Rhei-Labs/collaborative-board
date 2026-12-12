@@ -1,6 +1,6 @@
 # Agent contract
 
-The Rust service exposes REST through Axum and MCP through [rmcp](https://github.com/modelcontextprotocol/rust-sdk) over Streamable HTTP at `/mcp`. Agent access to Collaborative Board is separate from administrative access to Supabase.
+The Rust service exposes REST through Axum and MCP through [rmcp](https://github.com/modelcontextprotocol/rust-sdk) over Streamable HTTP at `/mcp`. Agent access to Collaboration Board is separate from administrative access to Supabase.
 
 ## Operation map
 

@@ -154,7 +154,7 @@ async fn callback(listener: TcpListener, host: String, path: String) -> Result<S
                         "default-src 'none'; frame-ancestors 'none'",
                     ),
                 ],
-                "Return to Collaborative Board to continue. You can close this tab.",
+                "Return to Collaboration Board to continue. You can close this tab.",
             ))
         },
     );
