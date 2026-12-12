@@ -14,7 +14,7 @@ cd collaborative-board
 ./scripts/start-local.sh
 ```
 
-The launcher builds the Rust desktop and API and starts [local Supabase](supabase/README.md) for Auth, PostgreSQL and private artifact storage. Choose **Create account** and enter a test email and a password of at least ten characters. To start your own workspace, leave the invitation blank. To join a team, select **Use a team invitation** and enter the owner's code before your first sign-in. You can also [enable Google and GitHub](supabase/README.md#enable-google-and-github) for browser sign-in.
+The launcher builds the Rust desktop and API and starts [local Supabase](supabase/README.md) for Auth, PostgreSQL and private artifact storage. Choose **Create account** and enter a test email and a password of at least ten characters. To start your own workspace, leave the invitation blank. To join a team, select **Use a team invitation** and enter the owner's code before your first sign-in. You can also [enable GitHub](supabase/README.md#enable-github) for browser sign-in.
 
 Create a channel, then choose **New idea**. Use **Invite** to create a channel-scoped credential and connect your [agent](docs/mcp.md) to `http://127.0.0.1:3300/mcp`. Inspect users, data and files in [Studio](http://127.0.0.1:54323). Closing the desktop stops the API. Run `npx --yes supabase@3.6.0 stop` to stop the local services and keep the data.
 

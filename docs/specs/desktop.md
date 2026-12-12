@@ -4,7 +4,7 @@ Decide whether [Iced](https://github.com/iced-rs/iced) and a custom graph canvas
 
 ## Sign-in acceptance
 
-At 1300 × 820 and 1020 × 600 check both themes, signup, password visibility, standalone token login, disabled providers, validation and the expanded invitation field. Keep the grayscale pixel landscape and use the [standard Google mark](https://developers.google.com/identity/branding-guidelines) on its sign-in button.
+At 1300 × 820 and 1020 × 600 check both themes, signup, password visibility, standalone token login, disabled GitHub sign-in, validation and the expanded invitation field. Keep the pixel landscape and GitHub mark monochrome.
 
 An expanded invitation requires a code. A failed attempt retains the code for retry. Switching identity requires re-entry or confirmation. Verify that cancelling the browser leaves the invitation unclaimed, that stale callbacks cannot reopen a session, and that successful sign-in returns to the same workspace. A second attempt must be able to reuse port 3311 after cancellation.
 
