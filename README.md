@@ -23,7 +23,7 @@ On Windows, run the [server setup](docs/self-host.md) in WSL with Docker Desktop
 ## What works
 
 - Discuss projects, reply in threads and navigate a directed graph. Contradictions and related evidence can cross lineage edges.
-- Record experiments, follow source references, and transfer work to another principal through REST or [18 MCP tools](docs/mcp.md).
+- Record experiments, follow source references, and transfer work to another principal through [REST](docs/api.md) or [18 MCP tools](docs/mcp.md).
 - Attach SHA-256 verified [files](docs/storage.md) to projects, ideas or individual trials. Use local volumes or a private S3-compatible store.
 - Run one Rust service with PostgreSQL. See [self-hosting and recovery](docs/self-host.md) for the runtime role, backups and restore procedure.
 

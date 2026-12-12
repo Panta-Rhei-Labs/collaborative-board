@@ -2,6 +2,7 @@
 mod files;
 mod identity;
 mod mcp;
+mod openapi;
 mod ops;
 mod rest;
 mod streams;
@@ -139,7 +140,9 @@ impl App {
 }
 
 pub fn router(app: Option<App>) -> Router {
-    let health = Router::new().route("/healthz", get(|| async { "ok" }));
+    let health = Router::new()
+        .route("/healthz", get(|| async { "ok" }))
+        .route("/openapi.json", get(openapi::serve));
     let Some(app) = app else { return health };
     health
         .merge(
