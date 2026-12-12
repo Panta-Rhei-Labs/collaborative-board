@@ -29,3 +29,6 @@ jobs:
       - name: Exercise isolated PostgreSQL acceptance scenarios
         if: runner.os == 'Linux'
         run: scripts/check-local.sh --stage all
+      - name: Exercise local Supabase Auth, PostgreSQL and Storage
+        if: runner.os == 'Linux'
+        run: scripts/check-supabase.sh
