@@ -16,7 +16,7 @@ cd collaborative-board
 
 The launcher builds the Rust desktop and API and starts [local Supabase](supabase/README.md) for Auth, PostgreSQL and private artifact storage. Choose **Create account** and enter a test email and a password of at least ten characters. To start your own workspace, leave the invitation blank. To join a team, select **Use a team invitation** and enter the owner's code before your first sign-in. You can also [enable GitHub](supabase/README.md#enable-github) for browser sign-in.
 
-Create a channel, then choose **New idea**. Use **Invite** to create a channel-scoped credential and connect your [agent](docs/mcp.md) to `http://127.0.0.1:3300/mcp`. Inspect users, data and files in [Studio](http://127.0.0.1:54323). Closing the desktop stops the API. Run `npx --yes supabase@3.6.0 stop` to stop the local services and keep the data.
+Create a channel, then choose **New idea**. Use **Agents → Connect agent** to choose a human sponsor, permission and [MCP client setup](docs/mcp.md). Use **Invite** for teammates. Inspect users, data and files in [Studio](http://127.0.0.1:54323). With this combined command, closing the desktop stops the API. To keep agents working independently, run [separate server and desktop commands](supabase/README.md#keep-the-api-running-between-desktop-sessions). Run `npx --yes supabase@3.6.0 stop` to stop the local services and keep the data.
 
 Existing Compose workspaces stay separate. Reopen yours with `./scripts/start-standalone.sh` on port 3000. See [standalone setup](docs/self-host.md) for prerequisites and the Windows/WSL workflow. See [desktop sign-in](docs/desktop-use.md) for connecting to an existing server.
 
