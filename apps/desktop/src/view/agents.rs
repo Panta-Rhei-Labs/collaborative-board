@@ -22,7 +22,11 @@ fn stamp(raw: Option<&str>) -> String {
 }
 
 fn back<'a>() -> button::Button<'a, Msg> {
-    action("All agents", Msg::Agents(AgentPage::Directory), false).style(Button::Outlined.style())
+    action(
+        "All agents",
+        Msg::Agents(AgentPage::Directory),
+        Button::Outlined,
+    )
 }
 
 impl Board {
@@ -30,15 +34,17 @@ impl Board {
         let mut controls = row![].spacing(8).align_y(Vertical::Center);
         let heading = match &self.agent_page {
             AgentPage::Directory => {
-                controls = controls.push(
-                    action("Explore tools", Msg::Agents(AgentPage::Tools), false)
-                        .style(Button::Outlined.style()),
-                );
+                controls = controls.push(action(
+                    "Explore tools",
+                    Msg::Agents(AgentPage::Tools),
+                    Button::Outlined,
+                ));
                 if self.directory.actor.role == "owner" {
-                    controls = controls.push(action(
-                        "+ Connect agent",
+                    controls = controls.push(icon_button(
+                        Icon::Plus,
+                        "Connect agent",
                         Msg::Agents(AgentPage::Create),
-                        true,
+                        Button::Primary,
                     ));
                 }
                 "Project agents"
@@ -108,51 +114,73 @@ impl Board {
                 .iter()
                 .find(|p| Some(&p.id) == person.sponsor_id.as_ref())
                 .map_or("Unknown", |p| p.name.as_str());
-            let details = row![
-                avatar("agent", 32.),
-                column![
-                    text(&person.name).font(BOLD).size(16),
-                    text(format!("Sponsored by {}", clip(sponsor, 34)))
-                        .size(13)
-                        .style(style::muted)
-                ]
-                .spacing(4)
-                .width(Fill),
-                column![
-                    text(access(person)).size(14).font(BOLD),
-                    text(stamp(person.last_seen_at.as_deref()))
-                        .size(13)
-                        .style(style::muted)
-                ]
-                .spacing(4)
-                .width(183),
-                action(
+            let mut controls = row![
+                tool(
+                    Icon::Activity,
                     "Activity",
-                    Msg::Agents(AgentPage::Activity(id.clone())),
-                    false
+                    Msg::Agents(AgentPage::Activity(id.clone()))
                 ),
-                action("Setup", Msg::Agents(AgentPage::Setup(id.clone())), false)
-                    .style(Button::Outlined.style())
+                tool(
+                    Icon::Setup,
+                    "Setup",
+                    Msg::Agents(AgentPage::Setup(id.clone()))
+                ),
+            ]
+            .align_y(Vertical::Center)
+            .spacing(8);
+            if owner {
+                controls = controls
+                    .push(tool(
+                        Icon::Refresh,
+                        "Rotate token",
+                        Msg::Agents(AgentPage::Rotate(id.clone())),
+                    ))
+                    .push(
+                        container(rule::vertical(1).style(style::divider))
+                            .height(20)
+                            .padding([0, 4]),
+                    )
+                    .push(tool(
+                        Icon::Revoke,
+                        "Revoke",
+                        Msg::Agents(AgentPage::Revoke(id.clone())),
+                    ));
+            }
+            let role = container(text(access(person)).size(12))
+                .padding([3, 8])
+                .style(style::inset);
+            let identity = row![
+                text(&person.name)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .font(BOLD)
+                    .size(16),
+                role
+            ]
+            .align_y(Vertical::Center)
+            .spacing(8)
+            .wrap();
+            let details = format!(
+                "Sponsored by {}  ·  {}",
+                clip(sponsor, 34),
+                stamp(person.last_seen_at.as_deref())
+            );
+            let card = row![
+                avatar("agent", 36.),
+                column![
+                    identity,
+                    text(details)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .size(13)
+                        .style(style::muted)
+                ]
+                .spacing(5)
+                .width(Fill),
+                controls,
             ]
             .align_y(Vertical::Center)
             .spacing(12);
-            let mut card = column![details].spacing(9);
-            if owner {
-                card = card.push(
-                    row![
-                        space().width(Fill),
-                        action(
-                            "Rotate token",
-                            Msg::Agents(AgentPage::Rotate(id.clone())),
-                            false
-                        ),
-                        action("Revoke", Msg::Agents(AgentPage::Revoke(id.clone())), false)
-                    ]
-                    .spacing(5),
-                );
-            }
             list = list.push(style::raised(
-                container(card).padding(15).style(style::panel),
+                container(card).padding([18, 16]).style(style::panel),
             ));
         }
         if empty {
@@ -193,14 +221,11 @@ impl Board {
                 && !p.pending
                 && p.channel_id.as_ref().is_none_or(|c| c == &self.channel)
         }) {
-            left = left.push(
-                action(
-                    clip(&person.name, 36),
-                    Msg::Field(2, person.id.clone()),
-                    sponsor == &person.id,
-                )
-                .width(Fill),
-            );
+            left = left.push(choice(
+                clip(&person.name, 36),
+                Msg::Field(2, person.id.clone()),
+                sponsor == &person.id,
+            ));
         }
         let mut right = column![label("PROJECT ACCESS")].width(Fill).spacing(9);
         for (value, name, hint) in [
@@ -220,34 +245,18 @@ impl Board {
                 "Also record experiments, publish files and hand off work.",
             ),
         ] {
-            let choice = row![
-                text(name).size(14).font(BOLD).width(Fill),
-                text(if value == level { "Selected" } else { "" }).size(12)
-            ]
-            .align_y(Vertical::Center);
             right = right
-                .push(
-                    button(choice)
-                        .width(Fill)
-                        .padding([8, 11])
-                        .style(
-                            if value == level {
-                                Button::Primary
-                            } else {
-                                Button::Outlined
-                            }
-                            .style(),
-                        )
-                        .on_press(Msg::Field(1, value.into())),
-                )
+                .push(choice(name, Msg::Field(1, value.into()), value == level))
                 .push(text(hint).size(13).style(style::muted));
         }
         let ready =
             !name.trim().is_empty() && self.people.iter().any(|p| p.id == *sponsor && !p.pending);
-        let submit = button(text("Create token and continue").size(14))
-            .padding([10, 14])
-            .style(Button::Primary.style())
-            .on_press_maybe(ready.then_some(Msg::AgentSubmit));
+        let submit = action(
+            "Create token and continue",
+            ready.then_some(Msg::AgentSubmit),
+            Button::Primary,
+        )
+        .padding([10, 14]);
         let form = column![
             row![left, right].spacing(36),
             rule::horizontal(1),
@@ -281,11 +290,18 @@ impl Board {
             )
         };
         let confirm = column![
-            text(&agent.name).font(BOLD).size(18),
+            text(&agent.name)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .font(BOLD)
+                .size(18),
             text(hint).size(15),
             row![
-                action(what, Msg::AgentSubmit, true),
-                action("Cancel", Msg::Agents(AgentPage::Directory), false)
+                action(what, Msg::AgentSubmit, Button::Primary),
+                action(
+                    "Cancel",
+                    Msg::Agents(AgentPage::Directory),
+                    Button::Outlined
+                )
             ]
             .spacing(10)
         ]
@@ -299,7 +315,10 @@ impl Board {
 
     fn activity_list<'a>(&'a self, agent: &'a Person) -> El<'a> {
         let mut list = column![
-            text(&agent.name).font(BOLD).size(17),
+            text(&agent.name)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .font(BOLD)
+                .size(17),
             text("Writes by this agent among the 50 most recent project changes.")
                 .size(14)
                 .style(style::muted)

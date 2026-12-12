@@ -1,6 +1,10 @@
 use super::column;
 use super::*;
-use iced::widget::{mouse_area, opaque, stack};
+use iced::widget::{
+    mouse_area, opaque,
+    scrollable::{Direction, Scrollbar},
+    stack,
+};
 
 const WIDTH: u32 = 204;
 
@@ -12,11 +16,10 @@ impl Board {
             let active = self.channel == channel.id;
             let item = row![
                 text("#").font(Font::MONOSPACE).size(16),
-                text(clip(&channel.name, 20)).size(14).font(if active {
-                    BOLD
-                } else {
-                    Font::DEFAULT
-                })
+                text(clip(&channel.name, 20))
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .size(14)
+                    .font(if active { BOLD } else { Font::DEFAULT })
             ]
             .align_y(Vertical::Center)
             .spacing(9);
@@ -45,7 +48,9 @@ impl Board {
             list = list.push(
                 row![
                     avatar(&person.role, 22.),
-                    text(clip(&person.name, 19)).size(14)
+                    text(clip(&person.name, 19))
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .size(14)
                 ]
                 .align_y(Vertical::Center)
                 .spacing(9)
@@ -71,7 +76,10 @@ impl Board {
             row![
                 avatar(&actor.role, 32.),
                 column![
-                    text(clip(&actor.name, 15)).font(BOLD).size(14),
+                    text(clip(&actor.name, 15))
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .font(BOLD)
+                        .size(14),
                     text(format!("●  {status}")).style(style::muted).size(12)
                 ]
                 .spacing(2)
@@ -93,7 +101,11 @@ impl Board {
             ]
             .spacing(9)
             .padding([4, 3]),
-            scrollable(list).height(Fill),
+            scrollable(list)
+                .direction(Direction::Vertical(
+                    Scrollbar::new().width(5).scroller_width(4).spacing(0)
+                ))
+                .height(Fill),
             column![rule::horizontal(1), profile].spacing(8)
         ]
         .spacing(17)
@@ -116,16 +128,22 @@ impl Board {
                     },
                     Msg::Theme
                 )
+                .style(Button::Ghost.style())
                 .width(Fill)
             ]
             .spacing(4);
             if self.directory.actor.role == "owner" && self.project.channel.is_some() {
-                menu = menu
-                    .push(tool(Icon::Invite, "Revoke access", Msg::Open(Form::Revoke)).width(Fill));
+                menu = menu.push(
+                    tool(Icon::Revoke, "Revoke access", Msg::Open(Form::Revoke))
+                        .style(Button::Ghost.style())
+                        .width(Fill),
+                );
             }
-            let menu = menu
-                .push(rule::horizontal(1))
-                .push(tool(Icon::SignOut, "Sign out", Msg::SignOut).width(Fill));
+            let menu = menu.push(rule::horizontal(1)).push(
+                tool(Icon::SignOut, "Sign out", Msg::SignOut)
+                    .style(Button::Ghost.style())
+                    .width(Fill),
+            );
             let popover = container(menu)
                 .width(WIDTH - 20)
                 .padding(6)

@@ -39,11 +39,14 @@ fn measurement(metric: &serde_json::Value) -> String {
     format!("{value}{separator}{unit} {name}")
 }
 
-fn link_row<'a>(name: &'a str, id: &str) -> El<'a> {
+pub(super) fn link_row<'a>(name: &'a str, id: &str) -> El<'a> {
     button(
         row![
             icon(Icon::Branch),
-            text(name).width(Fill).size(14),
+            text(name)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .width(Fill)
+                .size(14),
             icon(Icon::Right)
         ]
         .align_y(Vertical::Center)
@@ -119,15 +122,14 @@ impl Board {
             .spacing(6),
             text(&idea.hypothesis).size(15),
             row![
-                tool(Icon::Plus, "Child", Msg::Open(Form::Child)).style(Button::Outlined.style()),
-                tool(Icon::Link, "Link", Msg::Open(Form::Link)).style(Button::Outlined.style()),
+                tool(Icon::Plus, "Child", Msg::Open(Form::Child)),
+                tool(Icon::Link, "Link", Msg::Open(Form::Link)),
                 tool(Icon::Handoff, "Hand off", Msg::Open(Form::Handoff))
-                    .style(Button::Outlined.style())
             ]
             .spacing(7),
         ]
         .padding(iced::padding::horizontal(17).bottom(12))
-        .spacing(11)
+        .spacing(9)
         .width(Fill);
         let mut relations = std::collections::BTreeMap::<String, Vec<El<'a>>>::new();
         for link in &idea.links {
@@ -180,7 +182,7 @@ impl Board {
             .align_y(Vertical::Center),
         );
         for run in &idea.experiments {
-            let mut result = column![text(&run.summary).font(BOLD).size(17)].spacing(6);
+            let mut result = column![text(&run.summary).font(BOLD).size(17)].spacing(8);
             for metric in &run.metrics {
                 let measurement = measurement(metric);
                 if measurement != run.summary {
@@ -223,14 +225,11 @@ impl Board {
             header,
             // Give scrolling its own opaque surface so partial repaints include the
             // full width of each visible line, even with a second scrolling pane.
-            scrollable(
-                container(content)
-                    .style(|theme: &Theme| { container::background(theme.palette().background) })
-            )
-            .direction(Direction::Vertical(
-                Scrollbar::new().width(6).scroller_width(5)
-            ))
-            .height(Fill),
+            scrollable(container(content).style(style::paper))
+                .direction(Direction::Vertical(
+                    Scrollbar::new().width(6).scroller_width(5)
+                ))
+                .height(Fill),
             self.composer(true)
         ]
         .width(THREAD_WIDTH)
