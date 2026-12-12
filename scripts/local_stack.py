@@ -84,6 +84,12 @@ def configure_test(directory, project):
     folder = directory / "supabase"
     folder.mkdir()
     (folder / "config.jsonc").write_text(json.dumps(config))
+    # Use the same CLI overrides as development without real credentials.
+    (folder / ".env").write_text(
+        "SUPABASE_AUTH_EXTERNAL_GITHUB_ENABLED=true\n"
+        "SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID=board-fixture\n"
+        f"SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET={secrets.token_hex(32)}\n"
+    )
 
 
 @contextmanager

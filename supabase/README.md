@@ -1,6 +1,6 @@
 # Local Supabase
 
-Run `./scripts/start-local.sh` from the repository root in a graphical Linux or macOS session. Install Rust stable, Python 3.10+, Bash, Node.js 22 with npx and Docker with a local Unix socket. The first launch downloads the pinned Supabase CLI and service images. No login, linked project, cloud keys or hand-written environment file is needed.
+Run `./scripts/start-local.sh` from the repository root in a graphical Linux or macOS session. Install Rust stable, Python 3.10+, Bash, Node.js 22 with npx and Docker with a local Unix socket. The first launch downloads the pinned Supabase CLI and service images. Email sign-in works without a cloud account or an environment file.
 
 The [launcher](../scripts/local_stack.py) follows the [Supabase CLI workflow](https://supabase.com/docs/guides/local-development/cli-workflows) with a loopback-only Docker bridge. Start through the script so the CLI uses that network. Use synthetic credentials and test files on a trusted development machine. Anyone with local access to Studio can administer this project.
 
@@ -11,6 +11,25 @@ The [launcher](../scripts/local_stack.py) follows the [Supabase CLI workflow](ht
 | [Rust API](http://127.0.0.1:3300/openapi.json) | REST, SSE and [agent MCP](../docs/mcp.md) on port 3300 while the desktop is open |
 | Supabase gateway on 54321 | Auth and the S3-compatible Storage endpoint |
 | PostgreSQL 17 on 54322 | Auth, application records and Storage metadata |
+
+## Enable GitHub
+
+Email and password work by default. To add GitHub sign-in, register a development app and use a test account. Local Supabase manages the session. The browser contacts GitHub to request your consent.
+
+1. Register a [GitHub OAuth app](https://github.com/settings/applications/new). For the homepage URL you can use the [repository](https://github.com/Panta-Rhei-Labs/collaborative-board).
+2. Set the authorization callback URL to `http://127.0.0.1:54321/auth/v1/callback`.
+3. From the repository root, create the ignored local settings file if it does not exist.
+
+   ```sh
+   (umask 077 && cp -n supabase/.env.example supabase/.env)
+   ```
+
+4. Edit `supabase/.env`. Set `SUPABASE_AUTH_EXTERNAL_GITHUB_ENABLED=true` and fill in the GitHub client ID and secret. Use the exact names in the [template](.env.example). Keep secrets out of Git, the desktop environment and screenshots. The pinned CLI reads these overrides on startup.
+5. Close the desktop. Run `npx --yes supabase@3.6.0 stop` and then `./scripts/start-local.sh`. Check that **Setup needed** disappears beside **Continue with GitHub**. Select that button and approve the request in your browser. Verify the account in [Studio](http://127.0.0.1:54323) after signing in.
+
+The desktop opens a temporary listener on `127.0.0.1:3311` before starting the system browser. Supabase redirects to a random path under `/auth/callback/` on that port. The desktop checks the path and exchanges the one-time code using [PKCE](https://supabase.com/docs/guides/auth/sessions/pkce-flow). Only Supabase needs the provider secret. A separate Supabase installation must allow `http://127.0.0.1:3311/auth/callback/*` in its [redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls). Keep port 3311 free during sign-in.
+
+See the [Supabase GitHub sign-in guide](https://supabase.com/docs/guides/auth/social-sign-in/auth-github) for registration details.
 
 ## Exercise a workspace
 
@@ -31,4 +50,4 @@ The [standalone installation](../docs/self-host.md) has separate data and creden
 
 ## Disposable acceptance checks
 
-Run `./scripts/check-supabase.sh` with ports 55321, 55322 and 55324 available. It starts a fresh random project without Studio, uses an ephemeral board port, runs [the integration suite](../tests/supabase.py), then discards only that test project. The test harness gets a local service key to verify stored bytes independently of the board. Never use a hosted service key. The development project can remain running during the tests.
+Run `./scripts/check-supabase.sh` with ports 55321, 55322 and 55324 available. It starts a fresh random project without Studio, uses an ephemeral board port, runs [the integration suite](../tests/supabase.py), then discards only that test project. The test harness gets a local service key to verify stored bytes independently of the board. Never use a hosted service key. The development project can remain running during the tests. The disposable CLI project uses synthetic OAuth credentials to verify redirect targets and denial callbacks without contacting GitHub. Rust tests cover the code exchange and cancellation with loopback fixtures. Real consent requires separate testing with a registered GitHub OAuth app.

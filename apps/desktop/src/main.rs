@@ -2,6 +2,7 @@
 
 mod graph;
 mod icons;
+mod sign_in;
 mod view;
 
 use collaborative_board_desktop::api::{
@@ -57,6 +58,13 @@ enum Msg {
     Name(String),
     Invitation(String),
     ToggleSignup,
+    ToggleInvitation,
+    TogglePassword,
+    GitHubEnabled(api::Result<bool>),
+    GitHub,
+    BrowserReturned(u64, Box<api::Result<api::PendingLogin>>),
+    ConfirmSocial,
+    CancelSocial,
     Connect,
     Connected(u64, Box<api::Result<Api>>),
     SignedOut(u64, api::Result<()>),
@@ -102,6 +110,11 @@ struct Board {
     token: String,
     provider: Option<api::Result<api::Supabase>>,
     login: api::Login,
+    show_password: bool,
+    show_invitation: bool,
+    github_enabled: Option<api::Result<bool>>,
+    browser_task: Option<iced::task::Handle>,
+    pending_login: Option<api::PendingLogin>,
     invitation_email: Option<String>,
     api: Option<Api>,
     directory: Directory,
@@ -157,7 +170,12 @@ impl Board {
             token,
             ..Default::default()
         };
-        let task = if app.token.is_empty() {
+        let task = if let Some(Ok(auth)) = app.provider.clone() {
+            Task::perform(
+                async move { auth.github_enabled().await },
+                Msg::GitHubEnabled,
+            )
+        } else if app.token.is_empty() {
             Task::none()
         } else {
             app.update(Msg::Connect)
@@ -334,22 +352,19 @@ impl Board {
                         .into();
                 return Task::none();
             }
-            if !self.login.invitation.is_empty() && self.login.invitation.trim().is_empty() {
-                self.error = "Enter an invitation or clear the field completely.".into();
+            if let Err(error) = self.validate_workspace() {
+                self.error = error.into();
                 return Task::none();
             }
             if self.login.create && self.login.password.chars().count() < 10 {
                 self.error = "Use at least 10 characters for your password.".into();
                 return Task::none();
             }
-            if self.login.create && self.login.name.trim().len() > 100 {
-                self.error = "Display name must fit in 100 bytes.".into();
-                return Task::none();
-            }
             self.loading = true;
             self.error.clear();
             self.generation += 1;
             let generation = self.generation;
+            self.show_password = false;
             // Keep the invitation for a retry so a failed claim cannot silently
             // turn into a personal workspace on the next sign-in.
             self.invitation_email = (!self.login.invitation.is_empty()).then(|| email.to_owned());
@@ -379,7 +394,7 @@ impl Board {
     }
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
-        if (self.loading || self.api.is_some())
+        if (self.loading || self.pending_login.is_some() || self.api.is_some())
             && matches!(
                 msg,
                 Msg::Connect
@@ -390,6 +405,9 @@ impl Board {
                     | Msg::Name(_)
                     | Msg::Invitation(_)
                     | Msg::ToggleSignup
+                    | Msg::ToggleInvitation
+                    | Msg::TogglePassword
+                    | Msg::GitHub
             )
         {
             return Task::none();
@@ -422,6 +440,22 @@ impl Board {
             Msg::Token(value) => self.token = value,
             Msg::Email(value) => self.login.email = value,
             Msg::Password(value) => self.login.password = value,
+            Msg::TogglePassword => self.show_password = !self.show_password,
+            Msg::ToggleInvitation => {
+                self.show_invitation = !self.show_invitation;
+                if !self.show_invitation {
+                    self.login.invitation.clear();
+                    self.invitation_email = None;
+                }
+                self.error.clear();
+            }
+            Msg::GitHubEnabled(github_enabled) => self.github_enabled = Some(github_enabled),
+            Msg::GitHub => return self.start_github(),
+            Msg::BrowserReturned(generation, result) => {
+                return self.browser_returned(generation, *result);
+            }
+            Msg::ConfirmSocial => return self.finish_social(),
+            Msg::CancelSocial => return self.cancel_social(),
             Msg::Invitation(value) => {
                 if value.trim() != self.login.invitation.trim() {
                     self.invitation_email = None;
@@ -431,6 +465,7 @@ impl Board {
             Msg::Name(value) => self.login.name = value,
             Msg::ToggleSignup => {
                 self.login.create = !self.login.create;
+                self.show_password = false;
                 self.login.name.clear();
                 self.error.clear();
             }
@@ -441,6 +476,7 @@ impl Board {
                 match *result {
                     Ok(api) => {
                         self.login = api::Login::default();
+                        self.show_invitation = false;
                         self.invitation_email = None;
                         self.api = Some(api);
                         return self.reload(false);
@@ -454,6 +490,7 @@ impl Board {
                 *self = Self {
                     origin: self.origin.clone(),
                     provider: self.provider.clone(),
+                    github_enabled: std::mem::take(&mut self.github_enabled),
                     generation,
                     dark: self.dark,
                     ..Default::default()
@@ -638,6 +675,9 @@ impl Board {
                 match key {
                     Tab if modifiers.shift() => return operation::focus_previous(),
                     Tab => return operation::focus_next(),
+                    Escape if self.browser_task.is_some() || self.pending_login.is_some() => {
+                        return self.cancel_social();
+                    }
                     _ if self.directory.actor.id.is_empty() => {}
                     Escape if self.form != Form::None => self.form = Form::None,
                     Escape => return self.update(Msg::Select(String::new())),
@@ -696,6 +736,7 @@ mod tests {
         assert!(app.token.is_empty());
         let _ = app.update(Msg::ToggleSignup);
         let _ = app.update(Msg::Email("test@example.org".into()));
+        let _ = app.update(Msg::ToggleInvitation);
         let _ = app.update(Msg::Invitation("invite".into()));
         let _ = app.update(Msg::Password("short".into()));
         let _ = app.update(Msg::Connect);
@@ -717,8 +758,8 @@ mod tests {
         assert!(!app.loading && app.error.contains("Email changed"));
         let _ = app.update(Msg::Invitation("   ".into()));
         let _ = app.update(Msg::Connect);
-        assert!(!app.loading && app.error.contains("clear the field"));
-        let _ = app.update(Msg::Invitation("".into()));
+        assert!(!app.loading && app.error.contains("invitation"));
+        let _ = app.update(Msg::ToggleInvitation);
         let _ = app.update(Msg::Connect);
         assert!(app.loading);
         let _ = app.update(Msg::SignOut);

@@ -10,7 +10,16 @@ A graphical session is required. Linux supports X11 and Wayland. Native file dia
 
 ## Sign in
 
-The [local launcher](../supabase/README.md) configures `BOARD_URL`, `BOARD_SUPABASE_URL` and `BOARD_SUPABASE_PUBLISHABLE_KEY`. Use **Create account** on first access and **Sign in** on subsequent launches. Supply a member invitation before opening a workspace if you want to join a team. Session refresh happens in memory. **Sign out** clears local state and requests sign-out of the current Auth session. If that request fails, a warning appears.
+![Sign-in screen in the light theme](sign-in.png)
+
+The [local launcher](../supabase/README.md) configures `BOARD_URL`, `BOARD_SUPABASE_URL` and `BOARD_SUPABASE_PUBLISHABLE_KEY`. Use the theme switch to try [dark mode](sign-in-dark.png).
+
+**Joining a team?** Select **Use a team invitation** and paste the code before signing in. Otherwise first sign-in creates your own workspace. Each account can belong to one workspace. Choose **Remove invitation** to leave the team flow.
+
+- **Email** — Choose **Create account** on first access. On subsequent launches use **Sign in**. Password visibility resets on submission.
+- **GitHub** — Choose **Continue with GitHub** and approve access in the system browser on this machine. Return to the app. For a team invitation, check the account address before selecting **Join workspace**. Cancel or press Escape to abandon the browser attempt. It times out after three minutes. If GitHub needs setup, follow the [registration instructions](../supabase/README.md#enable-github).
+
+Session refresh happens in memory. **Sign out** clears local state and requests sign-out of the current Supabase session. The app warns if it cannot confirm sign-out. Your provider's browser session may still be active.
 
 ### Standalone token login
 
