@@ -167,9 +167,10 @@ async fn download(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse> {
+    let token = bearer(&headers)?;
     let (actor, object) = {
         let mut db = app.pool.acquire().await?;
-        let actor = authenticate(&mut db, bearer(&headers)?).await?;
+        let actor = authenticate(&mut db, token).await?;
         let object = Object::load(&mut db, &actor, &id).await?;
         if !object.ready {
             return Err(Error::not_found());
@@ -183,6 +184,10 @@ async fn download(
         .storage
         .verified(&object.path(&actor, &id), object.size, &object.sha256)
         .await?;
+    // A principal may lose access while a remote object is in flight.
+    let mut db = app.pool.acquire().await?;
+    let current = authenticate(&mut db, token).await?;
+    authorize(&mut db, &current, &object.channel_id).await?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream"),
