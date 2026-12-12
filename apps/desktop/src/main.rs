@@ -60,7 +60,7 @@ enum Msg {
     ToggleSignup,
     ToggleInvitation,
     TogglePassword,
-    Providers(Vec<api::Social>),
+    Providers(api::Result<Vec<api::Social>>),
     Social(api::Social),
     BrowserReturned(u64, Box<api::Result<api::PendingLogin>>),
     ConfirmSocial,
@@ -112,7 +112,7 @@ struct Board {
     login: api::Login,
     show_password: bool,
     show_invitation: bool,
-    providers: Vec<api::Social>,
+    providers: Option<api::Result<Vec<api::Social>>>,
     social: Option<api::Social>,
     browser_task: Option<iced::task::Handle>,
     pending_login: Option<api::PendingLogin>,
@@ -172,10 +172,7 @@ impl Board {
             ..Default::default()
         };
         let task = if let Some(Ok(auth)) = app.provider.clone() {
-            Task::perform(
-                async move { auth.providers().await.unwrap_or_default() },
-                Msg::Providers,
-            )
+            Task::perform(async move { auth.providers().await }, Msg::Providers)
         } else if app.token.is_empty() {
             Task::none()
         } else {
@@ -450,7 +447,7 @@ impl Board {
                 }
                 self.error.clear();
             }
-            Msg::Providers(providers) => self.providers = providers,
+            Msg::Providers(providers) => self.providers = Some(providers),
             Msg::Social(choice) => return self.start_social(choice),
             Msg::BrowserReturned(generation, result) => {
                 return self.browser_returned(generation, *result);

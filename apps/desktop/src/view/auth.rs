@@ -257,15 +257,21 @@ impl Board {
         ]
         .align_y(Vertical::Center)
         .spacing(10);
-        if !self.available(provider) {
-            content = content.push(text("Setup needed").size(12).style(style::muted));
+        let status = match &self.providers {
+            None => Some("Checking…"),
+            Some(Err(_)) => Some("Retry connection"),
+            Some(Ok(list)) if !list.contains(&provider) => Some("Setup needed"),
+            Some(Ok(_)) => None,
+        };
+        if let Some(status) = status {
+            content = content.push(text(status).size(12).style(style::muted));
         }
         style::raised(
             button(container(content).center_x(Fill))
                 .style(Button::Outlined.style())
                 .width(Fill)
                 .padding(if compact { 7 } else { 11 })
-                .on_press(Msg::Social(provider)),
+                .on_press_maybe(self.providers.is_some().then_some(Msg::Social(provider))),
         )
     }
 }

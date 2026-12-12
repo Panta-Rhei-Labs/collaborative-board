@@ -4,10 +4,6 @@ use super::{Board, Msg, Task, api};
 use api::{PendingLogin, Social};
 
 impl Board {
-    pub(super) fn available(&self, choice: Social) -> bool {
-        self.providers.contains(&choice)
-    }
-
     pub(super) fn validate_workspace(&self) -> Result<(), &'static str> {
         // Once a personal workspace exists the account cannot join a team.
         if (self.show_invitation || !self.login.invitation.is_empty())
@@ -30,16 +26,21 @@ impl Board {
             self.error = error.into();
             return Task::none();
         }
-        if !self.available(choice) {
-            self.error = format!(
-                "{} is off. For local setup, see supabase/README.md or continue with email.",
-                choice.name()
-            );
-            // Refresh discovery without discarding a partially completed email form.
-            return Task::perform(
-                async move { provider.providers().await.unwrap_or_default() },
-                Msg::Providers,
-            );
+        match &self.providers {
+            Some(Ok(available)) if available.contains(&choice) => {}
+            Some(Ok(_)) => {
+                self.error = format!(
+                    "{} is off. For local setup, see supabase/README.md or continue with email.",
+                    choice.name()
+                );
+                return Task::none();
+            }
+            Some(Err(_)) => {
+                self.error.clear();
+                self.providers = None;
+                return Task::perform(async move { provider.providers().await }, Msg::Providers);
+            }
+            None => return Task::none(),
         }
         self.loading = true;
         self.login.password.clear();
@@ -126,7 +127,7 @@ mod tests {
 
     fn board() -> Board {
         Board {
-            providers: vec![Social::GitHub, Social::Google],
+            providers: Some(Ok(vec![Social::GitHub, Social::Google])),
             provider: Some(api::Supabase::new(
                 "http://127.0.0.1:3300",
                 "http://127.0.0.1:54321",
@@ -197,9 +198,20 @@ mod tests {
     }
 
     #[test]
+    fn discovery_failure_allows_retry_without_promising_a_browser() {
+        let mut board = board();
+        let _ = board.update(Msg::Providers(Err(api::OFFLINE.into())));
+        let _ = board.update(Msg::Social(Social::GitHub));
+        assert!(board.providers.is_none() && board.social.is_none() && board.error.is_empty());
+        let _ = board.update(Msg::Providers(Ok(vec![Social::GitHub])));
+        let _ = board.update(Msg::Social(Social::GitHub));
+        assert_eq!(board.social, Some(Social::GitHub));
+    }
+
+    #[test]
     fn disabled_provider_preserves_the_email_form() {
         let mut board = board();
-        board.providers.clear();
+        board.providers = Some(Ok(vec![]));
         let _ = board.update(Msg::Password("fixture".into()));
         let _ = board.update(Msg::TogglePassword);
         let _ = board.update(Msg::Social(Social::GitHub));
