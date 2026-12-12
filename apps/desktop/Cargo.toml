@@ -18,3 +18,4 @@ hex = "0.4"
 uuid = { version = "1", features = ["v4"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "canvas", "tokio", "x11", "wayland", "fira-sans"] }

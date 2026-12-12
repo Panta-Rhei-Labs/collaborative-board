@@ -8,8 +8,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
 
 pub type Result<T> = std::result::Result<T, String>;
-const MAX_FILE: usize = 50 * 1024 * 1024;
-const OFFLINE: &str = "Server unreachable. Check the address and connection.";
+const MAX_FILE: usize = 16 * 1024 * 1024;
+pub const OFFLINE: &str = "Server unreachable. Check the address and connection.";
 pub const UNAUTHORIZED: &str = "Session unavailable. Sign in with a valid token.";
 
 #[derive(Clone)]
@@ -24,6 +24,7 @@ pub struct Person {
     pub id: String,
     pub name: String,
     pub role: String,
+    pub channel_id: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -86,8 +87,9 @@ pub struct Idea {
 pub struct File {
     pub id: String,
     pub filename: String,
-    pub size: u64,
-    pub sha256: String,
+    pub size: Option<u64>,
+    pub sha256: Option<String>,
+    pub external_uri: Option<String>,
     pub idea_id: Option<String>,
     pub experiment_id: Option<String>,
 }
@@ -171,6 +173,7 @@ impl Api {
             return Err("Enter your access token.".into());
         }
         let client = Client::builder()
+            .no_proxy()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(30))
             .build()
@@ -274,9 +277,9 @@ impl Api {
         } else {
             None
         };
-        match decode(request).await {
-            Err(e) if e == OFFLINE && retry.is_some() => decode(retry.unwrap()).await,
-            result => result,
+        match (decode(request).await, retry) {
+            (Err(e), Some(request)) if e == OFFLINE => decode(request).await,
+            (result, _) => result,
         }
     }
 
@@ -293,7 +296,7 @@ impl Api {
             .await
             .map_err(|_| "Cannot read the file.")?;
         if data.len() > MAX_FILE {
-            return Err("Maximum desktop upload is 50 MiB.".into());
+            return Err("Maximum desktop upload is 16 MiB.".into());
         }
         let mut metadata = json!({"size":data.len(),"filename":handle.file_name(),"sha256":hex::encode(Sha256::digest(&data))});
         for key in ["idea_id", "experiment_id"] {
@@ -337,7 +340,9 @@ impl Api {
             MAX_FILE,
         )
         .await?;
-        if file.size != data.len() as u64 || hex::encode(Sha256::digest(&data)) != file.sha256 {
+        if file.size != Some(data.len() as u64)
+            || Some(hex::encode(Sha256::digest(&data))) != file.sha256
+        {
             return Err("Artifact integrity check failed.".into());
         }
         let mut dest = tokio::fs::File::create_new(handle.path())
