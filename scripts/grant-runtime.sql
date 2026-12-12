@@ -12,4 +12,5 @@ SELECT format('GRANT SELECT, INSERT%s ON TABLE board.%I TO board_app',
 FROM pg_tables
 WHERE schemaname = 'board' AND tablename <> '_sqlx_migrations'
 \gexec
+GRANT SELECT ON board.idea_cards, board.artifact_metadata TO board_app;
 COMMIT;
