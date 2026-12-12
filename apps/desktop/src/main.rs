@@ -3,7 +3,9 @@
 mod graph;
 mod view;
 
-use collaborative_board_desktop::api::{self, Api, Directory, File, Person, Project, Snapshot};
+use collaborative_board_desktop::api::{
+    self, Api, Directory, File, Idea, Person, Project, Snapshot,
+};
 use iced::{Subscription, Task, keyboard, widget::operation};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -56,6 +58,7 @@ enum Msg {
     Poll,
     Loaded(u64, Box<api::Result<Snapshot>>),
     Written(u64, api::Result<Value>),
+    Detail(u64, Box<api::Result<Idea>>),
     Channel(String),
     Tab(Tab),
     Select(String),
@@ -102,6 +105,7 @@ struct Board {
     generation: u64,
     loading: bool,
     saving: bool,
+    transfer: Option<iced::task::Handle>,
     error: String,
     notice: String,
     invite: String,
@@ -173,7 +177,10 @@ impl Board {
         self.saving = true;
         self.error.clear();
         self.notice.clear();
-        Task::perform(action, move |r| Msg::Written(generation, r))
+        let (task, handle) =
+            Task::perform(action, move |r| Msg::Written(generation, r)).abortable();
+        self.transfer = Some(handle.abort_on_drop());
+        task
     }
 
     fn submit(&mut self, msg: Msg) -> Task<Msg> {
@@ -298,7 +305,21 @@ impl Board {
             }
             Msg::Theme => self.dark = !self.dark,
             Msg::Reload => return self.reload(false),
-            Msg::Poll if !self.loading => return self.reload(true),
+            Msg::Poll if !self.loading => {
+                return self.reload(self.selected.is_empty() || self.project.detail.is_some());
+            }
+            Msg::Detail(generation, result) if generation == self.generation => {
+                self.loading = false;
+                match *result {
+                    Ok(detail) => self.project.detail = Some(detail),
+                    Err(error) => {
+                        if error == api::UNAUTHORIZED {
+                            let _ = self.update(Msg::SignOut);
+                        }
+                        self.error = error;
+                    }
+                }
+            }
             Msg::Loaded(generation, result) if generation == self.generation => {
                 self.loading = false;
                 match *result {
@@ -333,6 +354,7 @@ impl Board {
             }
             Msg::Written(generation, result) if generation == self.generation => {
                 self.saving = false;
+                self.transfer = None;
                 match result {
                     Ok(data) => {
                         if data.is_null() {
@@ -350,7 +372,10 @@ impl Board {
                             }
                             Form::Idea | Form::Child => {
                                 self.form = Form::None;
-                                return self.update(Msg::Select(id));
+                                self.selected = id;
+                                self.reply.clear();
+                                self.project.detail = None;
+                                return self.reload(false);
                             }
                             _ => {}
                         }
@@ -373,7 +398,7 @@ impl Board {
                     }
                 }
             }
-            Msg::Loaded(..) | Msg::Written(..) | Msg::Poll => {}
+            Msg::Loaded(..) | Msg::Detail(..) | Msg::Written(..) | Msg::Poll => {}
             Msg::Tab(tab) => self.tab = tab,
             Msg::Channel(id) => {
                 self.channel = id;
@@ -396,11 +421,20 @@ impl Board {
                 self.reply.clear();
                 self.project.detail = None;
                 self.form = Form::None;
-                if !self.selected.is_empty() {
-                    return self.reload(false);
-                }
                 self.generation += 1;
                 self.loading = false;
+                if !self.selected.is_empty()
+                    && let Some(api) = self.api.clone()
+                {
+                    let channel = self.channel.clone();
+                    let selected = self.selected.clone();
+                    let generation = self.generation;
+                    self.loading = true;
+                    return Task::perform(
+                        async move { api.detail(&channel, &selected).await },
+                        move |result| Msg::Detail(generation, Box::new(result)),
+                    );
+                }
             }
             Msg::ToggleOverlay => self.evidence = !self.evidence,
             Msg::Search(value) => self.query = value,

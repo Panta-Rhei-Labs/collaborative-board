@@ -330,14 +330,10 @@ impl Board {
     }
 
     fn post<'a>(&'a self, post: &'a Post) -> El<'a> {
-        let marker = if self
-            .people
-            .iter()
-            .any(|p| p.id == post.actor_id && p.role == "agent")
-        {
-            "[A]"
-        } else {
-            "[H]"
+        let marker = match self.people.iter().find(|p| p.id == post.actor_id) {
+            Some(person) if person.role == "agent" => "[A]",
+            Some(_) => "[H]",
+            None => "[?]",
         };
         column![
             row![
@@ -431,6 +427,11 @@ impl Board {
         )]
         .padding(18)
         .spacing(12);
+        if self.project.more_files {
+            list = list.push(label(
+                "Latest 100 files. Open a specific idea for its own files.",
+            ));
+        }
         for (heading, shared) in [("PROJECT FILES", true), ("IDEA FILES", false)] {
             list = list.push(rule::horizontal(1)).push(label(heading));
             for file in self
@@ -551,6 +552,11 @@ impl Board {
                 ));
             }
         }
+        if idea.next_offset.is_some() {
+            content = content.push(label(
+                "Recent handoffs, experiments and replies. Older pages are available via the API.",
+            ));
+        }
         for handoff in &idea.handoffs {
             content = content
                 .push(rule::horizontal(1))
@@ -595,12 +601,10 @@ impl Board {
             ]
             .align_y(Vertical::Center),
         );
-        for file in self
-            .project
-            .files
-            .iter()
-            .filter(|f| f.idea_id.as_ref() == Some(&idea.id))
-        {
+        if idea.more_files {
+            content = content.push(label("Latest 100 files for this idea."));
+        }
+        for file in &idea.files {
             content = content.push(self.file(file))
         }
         content = content.push(rule::horizontal(1)).push(label("REPLIES"));

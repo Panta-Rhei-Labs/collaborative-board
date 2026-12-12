@@ -81,6 +81,11 @@ pub struct Idea {
     pub experiments: Vec<Experiment>,
     #[serde(default)]
     pub handoffs: Vec<Handoff>,
+    pub next_offset: Option<usize>,
+    #[serde(skip)]
+    pub files: Vec<File>,
+    #[serde(skip)]
+    pub more_files: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -109,6 +114,7 @@ pub struct Project {
     pub detail: Option<Idea>,
     pub older: Option<usize>,
     pub more_ideas: bool,
+    pub more_files: bool,
 }
 
 #[derive(Clone)]
@@ -195,6 +201,18 @@ impl Api {
         decode(self.request(Method::GET, path)).await
     }
 
+    pub async fn detail(&self, channel: &str, id: &str) -> Result<Idea> {
+        let detail_url = format!("ideas/{id}");
+        let files_url = format!("channels/{channel}/artifacts?idea_id={id}");
+        let (mut idea, files) = tokio::try_join!(
+            self.get::<Idea>(&detail_url),
+            self.get::<Page<File>>(&files_url)
+        )?;
+        idea.files = files.items;
+        idea.more_files = files.next_offset.is_some();
+        Ok(idea)
+    }
+
     pub async fn load(
         self,
         channel: String,
@@ -218,7 +236,7 @@ impl Api {
                     if selected.is_empty() || active.id != channel {
                         Ok(None)
                     } else {
-                        self.get(&format!("ideas/{selected}")).await.map(Some)
+                        self.detail(&active.id, &selected).await.map(Some)
                     }
                 };
                 let ideas = async {
@@ -248,6 +266,7 @@ impl Api {
                     channel: Some(active),
                     ideas,
                     files: files.items,
+                    more_files: files.next_offset.is_some(),
                     posts: posts.items,
                     older: posts.next_offset,
                     detail,
