@@ -1,5 +1,7 @@
 //! Network and disk operations run on the Iced Tokio executor.
+mod agents;
 mod auth;
+pub use agents::mcp_endpoint;
 use auth::Credential;
 pub use auth::{Login, PendingLogin, Supabase};
 use reqwest::{Client, Method, RequestBuilder, Url, redirect::Policy};
@@ -30,6 +32,11 @@ pub struct Person {
     pub name: String,
     pub role: String,
     pub channel_id: Option<String>,
+    pub sponsor_id: Option<String>,
+    pub last_seen_at: Option<String>,
+    pub permission: Option<String>,
+    #[serde(default)]
+    pub pending: bool,
 }
 
 #[derive(Clone, Deserialize)]
