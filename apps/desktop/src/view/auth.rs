@@ -19,7 +19,7 @@ impl Board {
             let inset = (hero_width * 0.10).min(76.);
             let brand = column![
                 text("PANTA RHEI LABS").size(14).font(iced::Font::MONOSPACE),
-                text("Collaborative\nBoard")
+                text("Collaboration\nBoard")
                     .size((hero_width * 0.097).min(size.height * 0.076).min(66.))
                     .line_height(1.04)
                     .font(SERIF)
@@ -225,7 +225,7 @@ impl Board {
         let (prompt, action) = if login.create {
             ("Already have an account?", "Sign in")
         } else {
-            ("New to Collaborative Board?", "Create account")
+            ("New to Collaboration Board?", "Create account")
         };
         panel
             .push(primary(heading, Msg::Connect))

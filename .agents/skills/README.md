@@ -1,6 +1,6 @@
 # Repository skills
 
-The [agent contract](agent-contract/SKILL.md) belongs to Collaborative Board. The other two directories contain Markdown from [supabase/agent-skills](https://github.com/supabase/agent-skills/tree/c9be0e931b7930f7d02126d04774d904c381e7d7/skills), revision `c9be0e931b7930f7d02126d04774d904c381e7d7`, under the [upstream MIT license](LICENSE.supabase).
+The [agent contract](agent-contract/SKILL.md) belongs to Collaboration Board. The other two directories contain Markdown from [supabase/agent-skills](https://github.com/supabase/agent-skills/tree/c9be0e931b7930f7d02126d04774d904c381e7d7/skills), revision `c9be0e931b7930f7d02126d04774d904c381e7d7`, under the [upstream MIT license](LICENSE.supabase).
 
 | Skill | Upstream path | Version |
 |---|---|---|

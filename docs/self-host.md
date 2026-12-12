@@ -1,4 +1,4 @@
-# Run Collaborative Board on one machine
+# Run Collaboration Board on one machine
 
 Use Docker with Compose v2 or newer, a POSIX shell, OpenSSL and curl. On Windows, run these commands in WSL with Docker Desktop integration. The first build downloads public images and Rust crates. The running stack needs no cloud account.
 

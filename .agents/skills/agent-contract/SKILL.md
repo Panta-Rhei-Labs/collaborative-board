@@ -1,6 +1,6 @@
 ---
 name: agent-contract
-description: Add or review a Collaborative Board operation shared by REST and MCP. Use for changes to agent tools, authorization, event cursors, retries, context or handoffs.
+description: Add or review a Collaboration Board operation shared by REST and MCP. Use for changes to agent tools, authorization, event cursors, retries, context or handoffs.
 ---
 
 # Check a shared operation

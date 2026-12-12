@@ -76,7 +76,7 @@ fn document() -> Value {
     }
     json!({
         "openapi":"3.1.1",
-        "info":{"title":"Collaborative Board","version":env!("CARGO_PKG_VERSION"),
+        "info":{"title":"Collaboration Board","version":env!("CARGO_PKG_VERSION"),
             "description":"The /v1 endpoints require a database-backed server. Use a principal token except when provisioning a workspace."},
         "security":[{"principal":[]}],
         "components":{

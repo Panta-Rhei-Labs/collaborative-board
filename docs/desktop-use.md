@@ -1,6 +1,6 @@
 # Desktop client
 
-Run the Iced client against a provisioned Collaborative Board server. The server needs the research and artifact routes enabled. The health-only process cannot serve a workspace.
+Run the Iced client against a provisioned Collaboration Board server. The server needs the research and artifact routes enabled. The health-only process cannot serve a workspace.
 
 ```sh
 cargo run --release --locked -p collaborative-board-desktop

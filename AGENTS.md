@@ -1,4 +1,4 @@
-# Working on Collaborative Board
+# Working on Collaboration Board
 
 Read the [current state](README.md) and [delivery plan](docs/roadmap.md). Pick the acceptance case for the requested change. Specs describe intended behavior. Only mark a milestone complete when its exit checks pass.
 
