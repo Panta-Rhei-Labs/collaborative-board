@@ -497,7 +497,9 @@ impl Board {
         if count == 0 {
             list = list.push(text("No matching ideas."));
         }
-        scrollable(list).height(Fill).into()
+        scrollable(container(list).style(style::paper))
+            .height(Fill)
+            .into()
     }
 
     fn files(&self) -> El<'_> {
@@ -534,7 +536,9 @@ impl Board {
                 list = list.push(self.file(file));
             }
         }
-        scrollable(list).height(Fill).into()
+        scrollable(container(list).style(style::paper))
+            .height(Fill)
+            .into()
     }
 
     fn file<'a>(&self, file: &'a File) -> El<'a> {
