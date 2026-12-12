@@ -2,11 +2,13 @@
 
 import argparse
 import fcntl
+import http.client
 import json
 import os
 import secrets
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -15,6 +17,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+PORT = 3300
+AUTH_URL = "http://127.0.0.1:54321"
+START_SERVER = "Start ./scripts/start-local.sh server in another terminal first."
 CLI = ["npx", "--yes", "supabase@3.6.0"]
 BASE = {
     k: v
@@ -207,7 +212,7 @@ def server(binary, env, port):
                 break
         else:
             raise SystemExit("Rust server startup timed out")
-        yield
+        yield process
     finally:
         if process.poll() is None:
             process.send_signal(signal.SIGINT)
@@ -218,36 +223,114 @@ def server(binary, env, port):
                 process.wait()
 
 
-def main():
+def client_env(port: int, auth_url: str, key: str) -> dict[str, str]:
+    if (
+        not key.startswith("sb_publishable_")
+        or not key.removeprefix("sb_publishable_")
+        or not key.isascii()
+        or not key.isprintable()
+        or " " in key
+    ):
+        raise SystemExit("Expected a Supabase publishable key")
+    return BASE | {
+        "BOARD_URL": f"http://127.0.0.1:{port}",
+        "BOARD_SUPABASE_URL": auth_url,
+        "BOARD_SUPABASE_PUBLISHABLE_KEY": key,
+    }
+
+
+def ready_file() -> Path:
+    directory = ROOT / "data"
+    if directory.is_symlink():
+        raise SystemExit("Refusing a symbolic link at data")
+    return directory / "local-api.ready"
+
+
+@contextmanager
+def publish_server(key: str):
+    # Publish only after our child has bound the port. Keep the lock until exit
+    # so a stale file after a crash never authorizes a different local service.
+    path = ready_file()
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as ready:
+        fcntl.flock(ready, fcntl.LOCK_EX)
+        ready.write(key)
+        ready.flush()
+        os.replace(ready.name, path)
+        try:
+            yield
+        finally:
+            path.unlink(missing_ok=True)
+
+
+def desktop_env() -> dict[str, str]:
+    # No Docker socket, migrations, password rotation or privileged CLI output.
+    try:
+        fd = os.open(ready_file(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise SystemExit(START_SERVER) from None
+    with os.fdopen(fd) as ready:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+        ):
+            raise SystemExit("Unsafe local API readiness file")
+        try:
+            fcntl.flock(ready, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            raise SystemExit(START_SERVER)
+        key = ready.read(1024)
+
+    connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=3)
+    try:
+        connection.request("GET", "/healthz")
+        response = connection.getresponse()
+        if response.status != 200 or response.read(3) != b"ok":
+            raise SystemExit(START_SERVER)
+    except (OSError, http.client.HTTPException):
+        raise SystemExit(START_SERVER) from None
+    finally:
+        connection.close()
+    return client_env(PORT, AUTH_URL, key)
+
+
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("test", "desktop"))
-    test = parser.parse_args().mode == "test"
-    # Keep one persistent launcher per checkout through desktop shutdown.
+    parser.add_argument("mode", choices=("test", "combined", "server", "desktop"))
+    mode = parser.parse_args().mode
+    target = Path(os.getenv("CARGO_TARGET_DIR", "target")) / (
+        "debug" if mode == "test" else "release"
+    )
+    if mode == "desktop":
+        desktop = target / "collaborative-board-desktop"
+        os.execve(desktop, [desktop], desktop_env())
+    # Only the API owner can migrate and rotate the runtime password.
     with (ROOT / "supabase/config.jsonc").open() as config:
-        if not test:
+        if mode != "test":
             try:
                 fcntl.flock(config, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise SystemExit("The local desktop is already running") from None
-        run(test)
+                raise SystemExit("The local API launcher is already running") from None
+        run(mode, target)
 
 
-def run(test):
-    target = Path(os.getenv("CARGO_TARGET_DIR", "target")) / (
-        "debug" if test else "release"
-    )
+def run(mode: str, target: Path) -> None:
+    test = mode == "test"
     binary = target / "collaborative-board-server"
     # Check before rotating the runtime password or starting any services.
     with socket.socket() as probe:
         probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        probe.bind(("127.0.0.1", 0 if test else 3300))
+        try:
+            probe.bind(("127.0.0.1", 0 if test else PORT))
+        except OSError as error:
+            raise SystemExit(f"Cannot bind the local API port: {error}") from None
         port = probe.getsockname()[1]
     with stack(test) as (status, project):
-        client = BASE | {
-            "BOARD_URL": f"http://127.0.0.1:{port}",
-            "BOARD_SUPABASE_URL": status["API_URL"],
-            "BOARD_SUPABASE_PUBLISHABLE_KEY": status["PUBLISHABLE_KEY"],
-        }
+        client = client_env(port, status["API_URL"], status["PUBLISHABLE_KEY"])
         bucket = "board-artifacts"
         backend = client | {
             "DATABASE_URL": migrate(binary, status, project),
@@ -258,7 +341,7 @@ def run(test):
             "BOARD_S3_ACCESS_KEY_ID": status["S3_PROTOCOL_ACCESS_KEY_ID"],
             "BOARD_S3_SECRET_ACCESS_KEY": status["S3_PROTOCOL_ACCESS_KEY_SECRET"],
         }
-        with server(binary, backend, port):
+        with server(binary, backend, port) as process:
             if test:
                 test_env = client | {
                     "BOARD_S3_BUCKET": bucket,
@@ -271,6 +354,14 @@ def run(test):
                 )
             else:
                 print("Supabase Studio at", status["STUDIO_URL"], flush=True)
+                if mode == "server":
+                    with publish_server(status["PUBLISHABLE_KEY"]):
+                        print(
+                            "API ready. Run ./scripts/start-local.sh desktop "
+                            "in another terminal.",
+                            flush=True,
+                        )
+                        raise SystemExit(process.wait())
                 subprocess.run(
                     [target / "collaborative-board-desktop"], env=client, check=True
                 )
@@ -279,4 +370,8 @@ def run(test):
 if __name__ == "__main__":
     os.chdir(ROOT)
     os.umask(0o077)
-    main()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit(130)
