@@ -13,6 +13,8 @@ use uuid::Uuid;
 pub type Result<T> = std::result::Result<T, String>;
 const MAX_FILE: usize = 16 * 1024 * 1024;
 pub const OFFLINE: &str = "Server unreachable. Check the address and connection.";
+pub const AUTH_BUSY: &str = "Authentication service unavailable. Try again shortly.";
+pub const RATE_LIMITED: &str = "Too many attempts. Please wait before trying again.";
 pub const UNAUTHORIZED: &str = "Session unavailable. Please sign in again.";
 
 #[derive(Clone)]
@@ -148,6 +150,9 @@ async fn body(request: RequestBuilder, limit: usize) -> Result<Vec<u8>> {
     if !response.status().is_success() {
         let error = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
         let code = error["error"].as_str().unwrap_or("request_failed");
+        if response.status() == 503 && code == "auth_unavailable" {
+            return Err(AUTH_BUSY.into());
+        }
         return Err(format!(
             "{} · {}",
             response.status(),

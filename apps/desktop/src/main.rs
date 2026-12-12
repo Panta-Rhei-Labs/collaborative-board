@@ -102,6 +102,7 @@ struct Board {
     token: String,
     provider: Option<api::Result<api::Supabase>>,
     login: api::Login,
+    invitation_email: Option<String>,
     api: Option<Api>,
     directory: Directory,
     people: Vec<Person>,
@@ -322,6 +323,21 @@ impl Board {
                 self.error = "Enter your email and password.".into();
                 return Task::none();
             }
+            let email = self.login.email.trim();
+            if self
+                .invitation_email
+                .as_deref()
+                .is_some_and(|bound| bound != email)
+            {
+                self.error =
+                    "Email changed. Clear the invitation or enter it again for this account."
+                        .into();
+                return Task::none();
+            }
+            if !self.login.invitation.is_empty() && self.login.invitation.trim().is_empty() {
+                self.error = "Enter an invitation or clear the field completely.".into();
+                return Task::none();
+            }
             if self.login.create && self.login.password.chars().count() < 10 {
                 self.error = "Use at least 10 characters for your password.".into();
                 return Task::none();
@@ -336,6 +352,7 @@ impl Board {
             let generation = self.generation;
             // Keep the invitation for a retry so a failed claim cannot silently
             // turn into a personal workspace on the next sign-in.
+            self.invitation_email = (!self.login.invitation.is_empty()).then(|| email.to_owned());
             let login = api::Login {
                 create: self.login.create,
                 email: self.login.email.clone(),
@@ -405,7 +422,12 @@ impl Board {
             Msg::Token(value) => self.token = value,
             Msg::Email(value) => self.login.email = value,
             Msg::Password(value) => self.login.password = value,
-            Msg::Invitation(value) => self.login.invitation = value,
+            Msg::Invitation(value) => {
+                if value.trim() != self.login.invitation.trim() {
+                    self.invitation_email = None;
+                }
+                self.login.invitation = value;
+            }
             Msg::Name(value) => self.login.name = value,
             Msg::ToggleSignup => {
                 self.login.create = !self.login.create;
@@ -419,6 +441,7 @@ impl Board {
                 match *result {
                     Ok(api) => {
                         self.login = api::Login::default();
+                        self.invitation_email = None;
                         self.api = Some(api);
                         return self.reload(false);
                     }
@@ -480,7 +503,10 @@ impl Board {
                             self.graph = graph::Layout::new(&project.ideas);
                             self.project = project;
                         }
-                        if self.error == api::OFFLINE {
+                        if matches!(
+                            self.error.as_str(),
+                            api::OFFLINE | api::AUTH_BUSY | api::RATE_LIMITED
+                        ) {
                             self.error.clear();
                         }
                     }
@@ -685,6 +711,16 @@ mod tests {
         assert!(!app.loading && !app.login.create);
         assert_eq!(app.login.email, "test@example.org");
         assert_eq!(app.login.invitation, "invite");
+        let _ = app.update(Msg::Email("different@example.org".into()));
+        let _ = app.update(Msg::Password("fixture password".into()));
+        let _ = app.update(Msg::Connect);
+        assert!(!app.loading && app.error.contains("Email changed"));
+        let _ = app.update(Msg::Invitation("   ".into()));
+        let _ = app.update(Msg::Connect);
+        assert!(!app.loading && app.error.contains("clear the field"));
+        let _ = app.update(Msg::Invitation("".into()));
+        let _ = app.update(Msg::Connect);
+        assert!(app.loading);
         let _ = app.update(Msg::SignOut);
         let _ = app.update(Msg::Connected(
             generation,

@@ -87,7 +87,7 @@ impl Supabase {
         if !login.name.trim().is_empty() {
             binding["name"] = json!(login.name.trim());
         }
-        if !login.invitation.trim().is_empty() {
+        if !login.invitation.is_empty() {
             binding["invite_token"] = json!(login.invitation.trim());
         }
         let create = login.create;
@@ -146,7 +146,7 @@ impl Session {
         let response = request.send().await.map_err(|_| OFFLINE)?;
         if !response.status().is_success() {
             return Err(match response.status().as_u16() {
-                429 => "Too many attempts. Please wait before trying again.",
+                429 => super::RATE_LIMITED,
                 400..=499 => UNAUTHORIZED,
                 _ => OFFLINE,
             }
