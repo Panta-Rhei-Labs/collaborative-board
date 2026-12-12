@@ -4,6 +4,7 @@
 use crate::{Actor, App, Db, Error, Result, required};
 use serde_json::{Value, json};
 
+mod evidence;
 mod ideas;
 
 pub async fn run(
@@ -24,6 +25,10 @@ pub async fn run(
         "update_idea" => ideas::update(db, channel_id, args).await,
         "link_ideas" => ideas::link(db, &scope, args).await,
         "list_ideas" => ideas::list(db, channel_id, args).await,
+        "post_message" => evidence::post(db, &scope, args).await,
+        "list_messages" => evidence::messages(db, channel_id, args).await,
+        "record_experiment" => evidence::experiment(db, &scope, args).await,
+        "handoff" => evidence::handoff(db, &scope, args).await,
         _ => Err(Error::not_found()),
     }
 }
