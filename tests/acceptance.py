@@ -146,6 +146,9 @@ class Identity(Board):
         self.owner.api(
             "/channels", {"name": "other-project", "context": "Scoped away from A"}
         )
+        self.owner.api(
+            "/principals", {"name": "unscoped", "role": "agent"}, status=(400,)
+        )
         visible = self.a.api("/channels")
         self.assertEqual([row["id"] for row in visible["items"]], [self.channel])
         self.assertEqual(visible["actor"]["id"], self.a_id)
@@ -158,6 +161,62 @@ class Identity(Board):
             pass
         self.owner.api(f"/principals/{self.a_id}", method="DELETE")
         self.a.api("/channels", status=(401,))
+
+    def test_cursor_and_revocation(self) -> None:
+        """M7. Reconnect after a gap and revoke a stream while the client is live."""
+        first = {"context": "Before the disconnect", "expected_cursor": 0}
+        self.a.api(self.path, first, method="PATCH", status=(403,))
+        saved = self.owner.api(self.path, first, method="PATCH", key="update")
+        self.assertEqual(
+            self.owner.api(self.path, first, method="PATCH", key="update"), saved
+        )
+        self.assertEqual(
+            self.owner.api(self.path, first, method="PATCH", status=(409,))["error"],
+            "stale_revision",
+        )
+        self.assertEqual(
+            self.owner.api(
+                self.path,
+                first | {"context": "Changed"},
+                method="PATCH",
+                key="update",
+                status=(409,),
+            )["error"],
+            "key_conflict",
+        )
+        original = self.a.api(self.path + "/changes?after=0")
+        self.assertEqual([change["result"] for change in original["items"]], [saved])
+        mark = original["cursor"]
+        missed = [
+            self.owner.api(
+                self.path,
+                {"context": label, "expected_cursor": mark + i},
+                method="PATCH",
+            )
+            for i, label in enumerate(("One", "Two"))
+        ]
+        replay = self.a.api(self.path + f"/changes?after={mark}")
+        self.assertEqual([e["result"] for e in replay["items"]], missed)
+        self.assertEqual(
+            self.a.api(self.path + f"/changes?after={replay['cursor']}")["items"], []
+        )
+        with self.a.request(
+            "GET", "/v1" + self.path + "/events", headers={"Last-Event-ID": str(mark)}
+        ) as stream:
+            self.assertEqual(stream.headers.get_content_type(), "text/event-stream")
+            self.assertEqual([event(stream) for _ in missed], replay["items"])
+            self.owner.api(f"/principals/{self.a_id}", method="DELETE")
+            self.owner.api(
+                self.path,
+                {
+                    "context": "Must not reach revoked session",
+                    "expected_cursor": replay["cursor"],
+                },
+                method="PATCH",
+            )
+            self.assertIsNone(event(stream))
+        self.a.api(self.path, first, method="PATCH", key="update", status=(401,))
+        self.a.api(self.path + f"/changes?after={mark}", status=(401,))
 
 
 class Research(Board):
@@ -240,30 +299,6 @@ class Research(Board):
         self.assertEqual(
             [e["operation"] for e in changes["items"]], ["link_ideas", "update_idea"]
         )
-
-    def test_cursor_and_revocation(self) -> None:
-        """M7. Reconnect after a gap and revoke a stream while the client is live."""
-        messages = self.path + "/messages"
-        self.a.api(messages, {"body": "Before the disconnect"})
-        mark = self.a.api(self.path + "/changes?after=0")["cursor"]
-        missed = [
-            self.owner.api(messages, {"body": body})["id"] for body in ("One", "Two")
-        ]
-        replay = self.a.api(self.path + f"/changes?after={mark}")
-        self.assertEqual([e["result"]["id"] for e in replay["items"]], missed)
-        self.assertEqual(
-            self.a.api(self.path + f"/changes?after={replay['cursor']}")["items"], []
-        )
-        with self.a.request(
-            "GET", "/v1" + self.path + "/events", headers={"Last-Event-ID": str(mark)}
-        ) as stream:
-            self.assertEqual(stream.headers.get_content_type(), "text/event-stream")
-            self.assertEqual([event(stream) for _ in missed], replay["items"])
-            self.owner.api(f"/principals/{self.a_id}", method="DELETE")
-            self.owner.api(messages, {"body": "Must not reach revoked session"})
-            self.assertIsNone(event(stream))
-        self.a.api(messages, status=(401,))
-        self.a.api(self.path + f"/changes?after={mark}", status=(401,))
 
 
 def reserve(
