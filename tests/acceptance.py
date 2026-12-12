@@ -7,6 +7,7 @@ database credentials or third-party Python packages are used.
 """
 
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -265,8 +266,53 @@ class Research(Board):
         self.a.api(self.path + f"/changes?after={mark}", status=(401,))
 
 
+def reserve(
+    client: Client, channel_path: str, filename: str, data: bytes, **scope: str
+) -> str:
+    metadata = {
+        "filename": filename,
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        **scope,
+    }
+    return client.api(channel_path + "/artifacts", metadata)["id"]
+
+
+class Files(Board):
+    def test_shared_and_private_versions(self) -> None:
+        """M1/M3/M7. Broken uploads are invisible. Published bytes are immutable."""
+        data = b"baseline = 72\n"
+        file_id = reserve(self.owner, self.path, "baseline.toml", data)
+        path = f"/artifacts/{file_id}"
+        content = f"/v1{path}/content"
+        with self.owner.request("PUT", content, b"baseline = 99\n", status=(400,)):
+            pass
+        self.assertEqual(self.a.api(self.path + "/artifacts")["items"], [])
+        with self.a.request("GET", content, status=(404,)):
+            pass
+        with self.owner.request("PUT", content, data):
+            pass
+        with self.a.request("GET", content, status=(404,)):
+            pass
+        self.owner.api(path + "/finalize", {})
+        self.assertEqual(
+            [a["id"] for a in self.a.api(self.path + "/artifacts")["items"]], [file_id]
+        )
+        with self.owner.request("PUT", content, data, status=(409,)):
+            pass
+        with self.a.request("GET", content) as response:
+            self.assertEqual(response.read(), data)
+        self.other.api(path, status=(404,))
+        with self.other.request("GET", content, status=(404,)):
+            pass
+        self.owner.api(f"/principals/{self.a_id}", method="DELETE")
+        self.a.api(path, status=(401,))
+        with self.a.request("GET", content, status=(401,)):
+            pass
+
+
 if __name__ == "__main__":
-    stages = [("core", Identity), ("research", Research)]
+    stages = [("core", Identity), ("research", Research), ("files", Files)]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--stage", default=stages[-1][0], choices=[name for name, _ in stages]
