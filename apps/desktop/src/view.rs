@@ -1,3 +1,4 @@
+mod auth;
 mod sidebar;
 mod style;
 mod thread;
@@ -133,110 +134,6 @@ impl Board {
             false,
         )));
         screen.into()
-    }
-
-    fn login(&self) -> El<'_> {
-        let human = self.provider.is_some();
-        let mut panel = column![
-            row![
-                label("PANTA RHEI LABS"),
-                space().width(Fill),
-                action(if self.dark { "Light" } else { "Dark" }, Msg::Theme, false)
-            ]
-            .align_y(Vertical::Center),
-            rule::horizontal(1),
-            canvas(Landscape)
-                .width(Fill)
-                .height(if human { 74 } else { 118 }),
-            text("Collaborative Board").font(SERIF).size(37)
-        ]
-        .width(460)
-        .spacing(if human { 10 } else { 12 });
-        match &self.provider {
-            Some(Err(error)) => panel = panel.push(text(error).size(15)),
-            Some(Ok(_)) => {
-                let login = &self.login;
-                let field = |hint, value: &'_ str, msg: fn(String) -> Msg| {
-                    text_input(hint, value)
-                        .on_input(msg)
-                        .on_submit(Msg::Connect)
-                        .padding(9)
-                        .size(15)
-                        .style(style::input)
-                };
-                panel = panel
-                    .push(label(if login.create {
-                        "CREATE ACCOUNT"
-                    } else {
-                        "SIGN IN"
-                    }))
-                    .push(field("Email address", &login.email, Msg::Email))
-                    .push(
-                        field(
-                            if login.create {
-                                "Password (at least 10 characters)"
-                            } else {
-                                "Password"
-                            },
-                            &login.password,
-                            Msg::Password,
-                        )
-                        .secure(true),
-                    );
-                if login.create {
-                    panel = panel.push(field("Display name (optional)", &login.name, Msg::Name));
-                }
-                let (primary, secondary) = if login.create {
-                    ("Create account", "Sign in instead")
-                } else {
-                    ("Sign in", "Create account")
-                };
-                panel = panel
-                    .push(field("Member invitation (optional)", &login.invitation, Msg::Invitation).secure(true))
-                    .push(text("Join a team with an invitation. Leave it blank to start your own workspace on first sign-in.").size(14).style(style::muted))
-                    .push(row![
-                        action(if self.loading { "Connecting..." } else { primary }, Msg::Connect, true),
-                        action(secondary, Msg::ToggleSignup, false)
-                    ].spacing(8));
-            }
-            None => {
-                panel = panel
-                    .push(text("Sign in to a workspace with your personal access token.").size(15))
-                    .push(label("SERVER"))
-                    .push(
-                        text_input("https://board.example.org", &self.origin)
-                            .on_input(Msg::Origin)
-                            .padding(10)
-                            .style(style::input),
-                    )
-                    .push(label("ACCESS TOKEN"))
-                    .push(
-                        text_input("Paste your member or owner token", &self.token)
-                            .secure(true)
-                            .on_input(Msg::Token)
-                            .on_submit(Msg::Connect)
-                            .padding(10)
-                            .style(style::input),
-                    )
-                    .push(action(
-                        if self.loading {
-                            "Connecting..."
-                        } else {
-                            "Open workspace  →"
-                        },
-                        Msg::Connect,
-                        true,
-                    ));
-            }
-        }
-        if !self.error.is_empty() {
-            panel = panel.push(text(&self.error).size(14));
-        }
-        let card = container(panel).padding(24).style(style::panel);
-        container(style::raised(card))
-            .center(Fill)
-            .style(style::rail)
-            .into()
     }
 
     fn center(&self) -> El<'_> {
