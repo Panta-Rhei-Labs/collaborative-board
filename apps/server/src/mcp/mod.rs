@@ -52,8 +52,8 @@ async fn authenticate(
     // Authenticate discovery and initialization too. Release this connection
     // before dispatch so a tool can run even with a one-connection pool.
     {
-        let mut db = app.pool.acquire().await?;
-        crate::authenticate(&mut db, &token).await?;
+        let (tx, _) = crate::authenticate(&app, &token).await?;
+        tx.commit().await?;
     }
     request.headers_mut().remove(AUTHORIZATION);
     request.extensions_mut().insert(Credential(token));

@@ -27,6 +27,7 @@ pub struct App {
     pub pool: PgPool,
     pub storage: files::Storage,
     admin: Option<[u8; 32]>,
+    supabase: Option<identity::Supabase>,
 }
 
 #[derive(Debug)]
@@ -134,6 +135,7 @@ impl App {
         Ok(Self {
             pool,
             storage: files::Storage::from_env()?,
+            supabase: identity::Supabase::from_env()?,
             admin: admin.map(|s| Sha256::digest(s.as_bytes()).into()),
         })
     }
@@ -170,8 +172,7 @@ pub fn router(app: Option<App>) -> Router {
 
 /// Gate every transport at the same transaction boundary.
 pub async fn call(app: &App, token: &str, op: &str, args: Value) -> Result<Value> {
-    let mut tx = app.pool.begin().await?;
-    let actor = authenticate(&mut tx, token).await?;
+    let (mut tx, actor) = authenticate(app, token).await?;
     let result = match op {
         "list_channels" => identity::list(&mut tx, &actor).await?,
         "list_principals" => identity::members(&mut tx, &actor).await?,

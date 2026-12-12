@@ -1,4 +1,7 @@
 //! Network and disk operations run on the Iced Tokio executor.
+mod auth;
+use auth::Credential;
+pub use auth::{Login, Supabase};
 use reqwest::{Client, Method, RequestBuilder, Url, redirect::Policy};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -10,13 +13,15 @@ use uuid::Uuid;
 pub type Result<T> = std::result::Result<T, String>;
 const MAX_FILE: usize = 16 * 1024 * 1024;
 pub const OFFLINE: &str = "Server unreachable. Check the address and connection.";
-pub const UNAUTHORIZED: &str = "Session unavailable. Sign in with a valid token.";
+pub const AUTH_BUSY: &str = "Authentication service unavailable. Try again shortly.";
+pub const RATE_LIMITED: &str = "Too many attempts. Please wait before trying again.";
+pub const UNAUTHORIZED: &str = "Session unavailable. Please sign in again.";
 
 #[derive(Clone)]
 pub struct Api {
     client: Client,
     base: String,
-    token: String,
+    credential: Credential,
 }
 
 #[derive(Clone, Deserialize, Default)]
@@ -145,6 +150,9 @@ async fn body(request: RequestBuilder, limit: usize) -> Result<Vec<u8>> {
     if !response.status().is_success() {
         let error = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
         let code = error["error"].as_str().unwrap_or("request_failed");
+        if response.status() == 503 && code == "auth_unavailable" {
+            return Err(AUTH_BUSY.into());
+        }
         return Err(format!(
             "{} · {}",
             response.status(),
@@ -160,45 +168,54 @@ async fn decode<T: DeserializeOwned>(request: RequestBuilder) -> Result<T> {
         .map_err(|_| "Unexpected API response. Check the server version.".into())
 }
 
+fn origin_url(origin: &str, strict: bool) -> Result<Url> {
+    let url = Url::parse(origin.trim()).map_err(|_| "Enter an HTTP or HTTPS server origin.")?;
+    let local = url.host_str() == Some("127.0.0.1")
+        || (!strict && matches!(url.host_str(), Some("localhost" | "[::1]")));
+    if (strict && (url.port() == Some(0) || (url.scheme() == "http" && url.port().is_none())))
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !(url.scheme() == "https" || (url.scheme() == "http" && local))
+    {
+        return Err("Use an HTTPS origin or loopback HTTP, without path or credentials.".into());
+    }
+    Ok(url)
+}
+
+fn client() -> Result<Client> {
+    Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|_| "Cannot initialize HTTP.".into())
+}
+
 impl Api {
     pub fn new(origin: &str, token: &str) -> Result<Self> {
-        let url = Url::parse(origin.trim()).map_err(|_| "Enter an HTTP or HTTPS server origin.")?;
-        let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
-        if !url.username().is_empty()
-            || url.password().is_some()
-            || url.path() != "/"
-            || url.query().is_some()
-            || url.fragment().is_some()
-            || !(url.scheme() == "https" || (url.scheme() == "http" && local))
-        {
-            return Err(
-                "Use an HTTPS origin or loopback HTTP, without path or credentials.".into(),
-            );
-        }
+        let url = origin_url(origin, false)?;
         if token.trim().is_empty() {
             return Err("Enter your access token.".into());
         }
-        let client = Client::builder()
-            .no_proxy()
-            .redirect(Policy::none())
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|_| "Cannot initialize HTTP.")?;
         Ok(Self {
-            client,
+            client: client()?,
             base: format!("{}v1", url.as_str()),
-            token: token.trim().into(),
+            credential: Credential::Board(token.trim().into()),
         })
     }
 
-    fn request(&self, method: Method, path: &str) -> RequestBuilder {
-        self.client
+    async fn request(&self, method: Method, path: &str) -> Result<RequestBuilder> {
+        Ok(self
+            .client
             .request(method, format!("{}/{}", self.base, path))
-            .bearer_auth(&self.token)
+            .bearer_auth(self.credential.token(&self.client).await?))
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        decode(self.request(Method::GET, path)).await
+        decode(self.request(Method::GET, path).await?).await
     }
 
     pub async fn detail(&self, channel: &str, id: &str) -> Result<Idea> {
@@ -285,6 +302,7 @@ impl Api {
     pub async fn write(&self, method: Method, path: &str, payload: Value) -> Result<Value> {
         let request = self
             .request(method, path)
+            .await?
             .header("Idempotency-Key", Uuid::new_v4().to_string())
             .json(&payload);
         // A response can be lost after commit. Retry commands with the same receipt key.
@@ -333,6 +351,7 @@ impl Api {
         let id = reserved["id"].as_str().ok_or("Missing upload ID.")?;
         body(
             self.request(Method::PUT, &format!("artifacts/{id}/content"))
+                .await?
                 .body(data),
             1024 * 1024,
         )
@@ -355,7 +374,8 @@ impl Api {
             return Ok(Value::Null);
         };
         let data = body(
-            self.request(Method::GET, &format!("artifacts/{}/content", file.id)),
+            self.request(Method::GET, &format!("artifacts/{}/content", file.id))
+                .await?,
             MAX_FILE,
         )
         .await?;

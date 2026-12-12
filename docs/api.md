@@ -3,14 +3,20 @@
 Start the Rust server and download the [OpenAPI 3.1.1](https://spec.openapis.org/oas/v3.1.1.html) document.
 
 ```sh
-curl --fail --silent --show-error http://127.0.0.1:3000/openapi.json > /tmp/board-api.json
+curl --fail --silent --show-error http://127.0.0.1:3300/openapi.json > /tmp/board-api.json
 ```
 
 Both `GET /openapi.json` and `GET /healthz` work without credentials or a database. The document describes the full database-backed service. It covers request bodies, parameters, authentication and response media types. JSON success responses use open object schemas. The [MCP guide](mcp.md) covers the separate JSON-RPC transport.
 
 ## Authentication and writes
 
-Use the server provisioning token only for `POST /v1/workspaces`. Store the returned owner token securely. Use that workspace credential for channel creation and membership administration. An agent credential is scoped to one channel. Send credentials in the Authorization header using the Bearer scheme.
+The examples use port 3300 for [local Supabase](../supabase/README.md). Use port 3000 for standalone Compose.
+
+**Supabase mode** requires a user access token from Auth. Send it as a bearer token to `POST /v1/session` with a JSON object. An empty object reopens the existing membership or creates a personal workspace on first access. Optional `name` sets the first owner's display name. To claim a member invitation on first access, pass `invite_token` instead. The response identifies the actor and workspace. Subsequent requests use the same Auth access token until refresh. Never send passwords or refresh tokens to the board.
+
+A rejected invitation returns 403. An existing member trying to claim another invitation gets 409. Revoked users get 401 and cannot provision a new workspace. Provisioning through `/v1/workspaces` is disabled in this mode. Agents continue to use channel-scoped board tokens.
+
+**Standalone mode** uses port 3000 by default. Use the server provisioning token only for `POST /v1/workspaces`. Store the returned owner token securely. Use that workspace credential for channel creation and membership administration. An agent credential is scoped to one channel. Send credentials in the Authorization header using the Bearer scheme.
 
 For a channel command, put the target ID in the path and send a unique `Idempotency-Key` header. Use an identical key and payload on a retry. The [retry example](specs/agents.md#a-lost-response) covers switching transports. A finalization request requires an empty JSON object. Transfer file bytes separately with `PUT /v1/artifacts/{artifact_id}/content`.
 
@@ -21,7 +27,7 @@ Set `BOARD_TOKEN` from the calling process's secret store and `CHANNEL_ID` from 
 ```sh
 board_get() {
     printf 'Authorization: Bearer %s\n' "${BOARD_TOKEN:?set a principal token}" |
-        curl --fail-with-body --silent --show-error --header @- "http://127.0.0.1:3000/v1/$1"
+        curl --fail-with-body --silent --show-error --header @- "http://127.0.0.1:3300/v1/$1"
 }
 
 board_get channels

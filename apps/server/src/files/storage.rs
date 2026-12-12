@@ -13,6 +13,23 @@ const IO_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct Storage(Arc<dyn ObjectStore>);
 
+// The CLI exposes S3 over HTTP on loopback. Never enable HTTP for remote stores.
+fn allow_local_http(endpoint: &str) -> Result<bool> {
+    let url = reqwest::Url::parse(endpoint).map_err(|_| Error::bad("invalid_s3_endpoint"))?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(Error::bad("invalid_s3_endpoint"));
+    }
+    match (url.scheme(), url.host_str()) {
+        ("https", Some(_)) => Ok(false),
+        ("http", Some("127.0.0.1")) if url.path() == "/storage/v1/s3" => Ok(true),
+        _ => Err(Error::bad("invalid_s3_endpoint")),
+    }
+}
+
 impl Storage {
     pub fn from_env() -> Result<Self> {
         fn setting(key: &str) -> Result<String> {
@@ -23,14 +40,16 @@ impl Storage {
         }
 
         if env::var_os("BOARD_S3_BUCKET").is_some() {
+            let endpoint = setting("BOARD_S3_ENDPOINT")?;
+            let local = allow_local_http(&endpoint)?;
             let store = AmazonS3Builder::new()
                 .with_bucket_name(setting("BOARD_S3_BUCKET")?)
-                .with_endpoint(setting("BOARD_S3_ENDPOINT")?)
+                .with_endpoint(endpoint)
                 .with_region(setting("BOARD_S3_REGION")?)
                 .with_access_key_id(setting("BOARD_S3_ACCESS_KEY_ID")?)
                 .with_secret_access_key(setting("BOARD_S3_SECRET_ACCESS_KEY")?)
                 .with_virtual_hosted_style_request(false)
-                .with_allow_http(false)
+                .with_allow_http(local)
                 .build()
                 .map_err(|_| Error::bad("invalid_s3_configuration"))?;
             return Ok(Self(Arc::new(store)));
@@ -84,6 +103,20 @@ pub(super) fn matches_digest(bytes: &Bytes, size: i64, digest: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_local_supabase_can_use_plain_http() {
+        assert!(allow_local_http("http://127.0.0.1:54321/storage/v1/s3").unwrap());
+        assert!(!allow_local_http("https://example.com/storage/v1/s3").unwrap());
+        for url in [
+            "http://127.0.0.1.example.org/storage/v1/s3",
+            "http://127.0.0.1@other.test/storage/v1/s3",
+            "http://127.0.0.1:8080/",
+            "http://example.org/storage/v1/s3",
+        ] {
+            assert!(allow_local_http(url).is_err());
+        }
+    }
 
     #[tokio::test]
     async fn corrupted_objects_cannot_be_published_or_downloaded() {

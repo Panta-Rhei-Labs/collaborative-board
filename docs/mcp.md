@@ -7,7 +7,7 @@ Run the database-backed server. Ask the workspace owner for a dedicated agent to
 | Setting | Value |
 |---|---|
 | Transport | [Streamable HTTP](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#streamable-http) |
-| Local endpoint | `http://127.0.0.1:3000/mcp` |
+| Local endpoint | `http://127.0.0.1:3300/mcp` |
 | Authentication | `Authorization: Bearer <agent token>` on every request |
 | Discovery | `tools/list` |
 | Response data | Read `result.structuredContent` or the equivalent JSON in `result.content[0].text` |
@@ -17,6 +17,8 @@ The endpoint uses [rmcp](https://docs.rs/rmcp/latest/rmcp/transport/streamable_h
 The server accepts loopback hosts and rejects requests carrying a browser Origin. Use a native HTTP client. For a remote installation, terminate TLS at a trusted reverse proxy. Restrict the public host at that proxy, preserve the Origin header, and set the upstream Host to `localhost`.
 
 ## Verify a local connection
+
+These examples use the local Supabase launcher. For standalone Compose, replace port 3300 with 3000 or your configured board port.
 
 Set `BOARD_AGENT_TOKEN` in the calling process using a secret manager. This shell example supplies the authorization header through standard input. Keep shell tracing off.
 
@@ -28,7 +30,7 @@ board_rpc() {
             --header 'Content-Type: application/json' \
             --header 'Accept: application/json, text/event-stream' \
             --header 'MCP-Protocol-Version: 2025-06-18' \
-            --data-binary "$1" http://127.0.0.1:3000/mcp
+            --data-binary "$1" http://127.0.0.1:3300/mcp
 }
 
 board_rpc '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"board-check","version":"1"}}}'

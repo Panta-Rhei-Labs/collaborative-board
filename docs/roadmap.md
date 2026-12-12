@@ -6,7 +6,7 @@ The first self-hosted MVP runs on Linux. The [acceptance scenario](specs/mvp.md)
 |---|---|---|
 | Bootstrap | Rust workspace, native CI, contributor rules and local skills | Keep locked dependencies current |
 | 0. Desktop trial | Iced with tiny-skia, graph selection, light and dark themes | Complete [frame and input measurements](specs/desktop.md#measurement-protocol) on each platform |
-| 1. Identity and persistence | Private PostgreSQL schema, SQLx migrations, separate owner, member and scoped agent credentials | Optional provider login, rotation and finer-grained capabilities |
+| 1. Identity and persistence | Private PostgreSQL schema, SQLx migrations, local Supabase Auth, member invitations and scoped agent credentials | Hosted login qualification, agent token rotation and finer-grained capabilities |
 | 2. Conversation | Projects, threads, REST, cursor-based changes, live SSE and desktop polling | Persistent offline cache and live desktop subscriptions |
 | 3. Agent collaboration | MCP, bounded context, search, retries and source-linked handoffs | Measure deeper pagination and high write contention |
 | 4. Research | Acyclic lineage, evidence overlays, trials and inspector | Expand graph navigation beyond 1,000 recent ideas |
@@ -14,6 +14,8 @@ The first self-hosted MVP runs on Linux. The [acceptance scenario](specs/mvp.md)
 | 6. Distribution | Local launcher, Compose, database and object recovery | Signed packages and interactive Windows and macOS acceptance |
 
 ## Release evidence
+
+The [local Supabase suite](../tests/supabase.py) covers signup, sign-in, refresh, logout, invitation claims and private S3 uploads alongside the project scenarios.
 
 On 2026-12-12 the Linux acceptance suite exercised M1–M7 with two workspaces and external MCP clients. It raced opposing links, retried an experiment across transports, verified file integrity and revoked an active subscriber. Reproduce it with the [workspace checks](../README.md#check-a-change).
 

@@ -11,11 +11,12 @@ workspace = true
 [dependencies]
 axum.workspace = true
 tokio.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 rmcp = { version = "3.13", default-features = false, features = ["server", "transport-streamable-http-server"] }
 schemars = "1"
 object_store = { version = "0.12", features = ["aws"] }
 collaborative-board-domain.workspace = true
-sqlx = {version = "0.8", default-features = false, features = ["postgres","json","migrate","macros","runtime-tokio-rustls"]}
+sqlx = {version = "0.8", default-features = false, features = ["postgres","uuid","json","migrate","macros","runtime-tokio-rustls"]}
 serde = {version = "1",features = ["derive"]}
 serde_json = "1"
 uuid = {version = "1",features = ["v4","serde"]}

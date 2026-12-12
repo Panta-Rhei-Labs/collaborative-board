@@ -4,6 +4,8 @@ A channel can own shared files. Attach a file to an idea with `idea_id` or to a 
 
 ## Choose a store
 
+The [local Supabase launcher](../supabase/README.md) provisions the private `board-artifacts` bucket and points the server at `http://127.0.0.1:54321/storage/v1/s3`. The HTTP exception is limited to this loopback host and path. Remote endpoints require HTTPS.
+
 With no S3 configuration, the server creates `./data/objects` relative to its working directory. Set `BOARD_STORAGE` to an absolute private directory on persistent storage for a deployed server. Restrict the directory to the service account. Multiple instances must use the same store.
 
 For a private S3-compatible bucket, configure the following server environment variables. Setting `BOARD_S3_BUCKET` selects S3 instead of local storage.

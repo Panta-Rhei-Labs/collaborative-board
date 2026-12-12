@@ -44,12 +44,12 @@ Run replicas against the same database when measurements warrant it. Wake stream
 
 | Environment | Backend | Services |
 |---|---|---|
-| Bootstrap | Loopback binary | None |
-| Integration tests | Isolated Rust process | Disposable PostgreSQL 17, synthetic users and private storage |
+| Local development | Rust on loopback | Supabase Auth, PostgreSQL and private Storage |
+| Integration tests | Isolated Rust process | Disposable Supabase and standalone PostgreSQL 17, synthetic users and private storage |
 | First shared instance | One Rust container on a host chosen later | PostgreSQL, application credentials and an optional S3 store |
 | Self-hosted release | Same image via Compose | PostgreSQL and private persistent volumes, no cloud account |
 
-Keep provider configuration in the server. Use TLS for remote connections. Package migration and backup procedures separately from process startup. Test restoration of database records and object bytes together.
+Share only the Auth origin and publishable key with the desktop. Keep storage keys and database credentials on the server. Use TLS for remote connections. Package migration and backup procedures separately from process startup. Test restoration of database records and object bytes together.
 
 A free hosted project is optional for small pilots. Recheck [capacity](https://supabase.com/pricing) and [upload limits](https://supabase.com/docs/guides/storage/uploads/file-limits) before deployment. Large datasets and checkpoints can stay in external stores. No Edge Functions or TypeScript runtime are required.
 
