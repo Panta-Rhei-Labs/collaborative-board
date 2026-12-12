@@ -39,7 +39,7 @@ impl Board {
 
     fn login_panel(&self, compact: bool) -> El<'_> {
         let heading = if self.pending_login.is_some() {
-            "Join a workspace"
+            "Confirm account"
         } else if self.social.is_some() {
             "Browser sign-in"
         } else if self.loading {
