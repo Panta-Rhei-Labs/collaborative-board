@@ -1,0 +1,64 @@
+x-postgres: &postgres postgres:17-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+
+x-service: &service
+  build: .
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  db:
+    image: *postgres
+    environment:
+      POSTGRES_DB: board
+      POSTGRES_PASSWORD: ${BOARD_DB_PASSWORD:?Generate the database password first}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "board"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *service
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://postgres:${BOARD_DB_PASSWORD:?}@db/board
+    command: [migrate]
+
+  grants:
+    image: *postgres
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGDATABASE: board
+      PGPASSWORD: ${BOARD_DB_PASSWORD:?}
+      BOARD_APP_PASSWORD: ${BOARD_APP_PASSWORD:?Generate the runtime password first}
+    volumes:
+      - ./scripts/grant-runtime.sql:/grant-runtime.sql:ro
+    command: ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "/grant-runtime.sql"]
+
+  server:
+    stop_signal: SIGINT
+    <<: *service
+    depends_on:
+      grants:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql://board_app:${BOARD_APP_PASSWORD:?}@db/board
+      BOARD_ADMIN_TOKEN: ${BOARD_ADMIN_TOKEN:?Generate the administration token first}
+      BOARD_BIND: 0.0.0.0:3000
+    ports:
+      - "127.0.0.1:${BOARD_PORT:-3000}:3000"
+    volumes:
+      - objects:/var/lib/board
+
+volumes:
+  database:
+  objects:
