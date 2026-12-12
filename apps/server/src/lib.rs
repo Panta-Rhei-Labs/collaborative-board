@@ -173,6 +173,7 @@ pub fn router(app: Option<App>) -> Router {
 /// Gate every transport at the same transaction boundary.
 pub async fn call(app: &App, token: &str, op: &str, args: Value) -> Result<Value> {
     let (mut tx, actor) = authenticate(app, token).await?;
+    actor.check_permission(op)?;
     let result = match op {
         "list_channels" => identity::list(&mut tx, &actor).await?,
         "list_principals" => identity::members(&mut tx, &actor).await?,

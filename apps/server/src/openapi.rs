@@ -48,6 +48,7 @@ const SHARED: &[(&str, &str, &str)] = &[
 
 fn document() -> Value {
     let mut paths = json!({});
+    let mut catalog = Vec::new();
     for &(method, path, name) in SHARED {
         let tool = crate::mcp::tools()
             .find(|tool| tool.name == name)
@@ -57,6 +58,12 @@ fn document() -> Value {
             &mut schema,
             tool.input_schema.get("$defs").unwrap_or(&Value::Null),
         );
+        catalog.push(json!({
+            "name":name, "description":tool.description, "inputSchema":schema,
+            "annotations":tool.annotations,
+            "permission":crate::identity::minimum_permission(name),
+            "rest":format!("{} {path}", method.to_ascii_uppercase()),
+        }));
         paths[path][method] = operation(
             name,
             tool.description.as_deref().unwrap_or(name),
@@ -88,6 +95,7 @@ fn document() -> Value {
                 "content":{"application/json":{"schema":{"type":"object","required":["error"],"properties":{"error":{"type":"string"}}}},
                     "text/plain":{"schema":{"type":"string"}}}}}
         },
+        "x-mcp-tools":catalog,
         "paths":paths
     })
 }
@@ -229,13 +237,24 @@ fn administration(paths: &mut Value) {
         "Issue a member or agent token as workspace owner.",
         "post",
         "/v1/principals",
-        json!({"type":"object","required":["name","role"],"properties":{"name":text,"role":{"enum":["agent","member"]},"channel_id":text},
-            "if":{"properties":{"role":{"const":"agent"}}},"then":{"required":["channel_id"]}}),
+        json!({"type":"object","required":["name","role"],"properties":{"name":text,"role":{"enum":["agent","member"]},"channel_id":text,
+                "sponsor_id":{"type":"string","description":"Active human responsible for this agent. Defaults to the issuing owner."},
+                "permission":{"enum":["read_only","contributor","researcher"],"default":"researcher"}},
+            "if":{"properties":{"role":{"const":"agent"}}},"then":{"required":["channel_id"]},
+            "else":{"not":{"anyOf":[{"required":["permission"]},{"required":["sponsor_id"]}]}}}),
+    );
+    let rotation = "/v1/principals/{id}/rotate";
+    paths[rotation]["post"] = operation(
+        "rotate_agent_token",
+        "Replace the agent token as owner. The old token stops working immediately.",
+        "post",
+        rotation,
+        json!({"type":"object","properties":{}}),
     );
     let principal = "/v1/principals/{id}";
     paths[principal]["delete"] = operation(
         "revoke",
-        "Revoke a non-owner principal.",
+        "Revoke a non-owner principal and any agents they sponsor.",
         "delete",
         principal,
         json!({}),
@@ -318,7 +337,12 @@ mod tests {
         for tool in crate::mcp::tools() {
             assert!(operations.contains(tool.name.as_ref()));
         }
-        assert_eq!(operations.len(), 29);
+        assert_eq!(operations.len(), 30);
+        assert_eq!(doc["x-mcp-tools"].as_array().unwrap().len(), SHARED.len());
+        for tool in doc["x-mcp-tools"].as_array().unwrap() {
+            assert_eq!(tool["inputSchema"]["type"], "object");
+            assert!(tool["permission"].is_string());
+        }
 
         fn check_refs(root: &Value, node: &Value) {
             if let Some(path) = node["$ref"].as_str() {
