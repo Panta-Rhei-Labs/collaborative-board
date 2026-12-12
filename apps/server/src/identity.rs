@@ -1,3 +1,6 @@
+mod supabase;
+pub(crate) use supabase::Supabase;
+
 use crate::{App, Db, Error, Result, required};
 use axum::{
     Json, Router,
@@ -34,9 +37,33 @@ fn hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
-pub async fn authenticate(db: &mut Db, token: &str) -> Result<Actor> {
-    sqlx::query_as("SELECT id,workspace_id,name,role,channel_id FROM principals WHERE token_hash=$1 AND NOT revoked FOR SHARE")
-        .bind(hash(token)).fetch_optional(db).await?.ok_or_else(Error::unauthorized)
+/// Verify remote credentials before taking a connection, then hold the
+/// membership lock through the operation so revocation cannot race a write.
+pub async fn authenticate(
+    app: &App,
+    token: &str,
+) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, Actor)> {
+    if let Some(auth) = &app.supabase
+        && !token.starts_with("cb_")
+    {
+        let uid = auth.user_id(token).await?;
+        let mut tx = app.pool.begin().await?;
+        let actor = supabase::member(&mut tx, uid)
+            .await?
+            .ok_or_else(Error::unauthorized)?;
+        return Ok((tx, actor));
+    }
+    let mut tx = app.pool.begin().await?;
+    let actor = sqlx::query_as(
+        "SELECT id,workspace_id,name,role,channel_id FROM principals
+         WHERE token_hash=$1 AND NOT revoked AND (NOT $2 OR role='agent') FOR SHARE",
+    )
+    .bind(hash(token))
+    .bind(app.supabase.is_some())
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(Error::unauthorized)?;
+    Ok((tx, actor))
 }
 
 pub async fn authorize(db: &mut Db, actor: &Actor, channel_id: &str) -> Result<()> {
@@ -61,6 +88,7 @@ fn owner(actor: &Actor) -> Result<()> {
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .route("/v1/session", post(supabase::session))
         .route("/v1/workspaces", post(provision))
         .route("/v1/channels", get(channels).post(create_channel))
         .route("/v1/principals", get(principals).post(invite))
@@ -86,6 +114,9 @@ async fn provision(
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> Result<Json<Value>> {
+    if app.supabase.is_some() {
+        return Err(Error::not_found());
+    }
     let expected = app.admin.ok_or_else(Error::forbidden)?;
     let digest = Sha256::digest(bearer(&headers)?.as_bytes());
     if !bool::from(expected.ct_eq(&digest)) {
@@ -111,8 +142,7 @@ async fn invite(
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> Result<Json<Value>> {
-    let mut tx = app.pool.begin().await?;
-    let actor = authenticate(&mut tx, bearer(&headers)?).await?;
+    let (mut tx, actor) = authenticate(&app, bearer(&headers)?).await?;
     owner(&actor)?;
     let role = required(&input, "role", 10)?;
     if !matches!(role, "member" | "agent") {
@@ -146,8 +176,7 @@ async fn revoke(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<Value>> {
-    let mut db = app.pool.acquire().await?;
-    let actor = authenticate(&mut db, bearer(&headers)?).await?;
+    let (mut db, actor) = authenticate(&app, bearer(&headers)?).await?;
     owner(&actor)?;
     let r = sqlx::query(
         "UPDATE principals SET revoked=true WHERE workspace_id=$1 AND id=$2 AND role<>'owner'",
@@ -159,6 +188,7 @@ async fn revoke(
     if r.rows_affected() == 0 {
         return Err(Error::not_found());
     }
+    db.commit().await?;
     Ok(Json(json!({"id":id,"revoked":true})))
 }
 
@@ -179,8 +209,7 @@ async fn create_channel(
     headers: HeaderMap,
     Json(input): Json<Value>,
 ) -> Result<Json<Value>> {
-    let mut db = app.pool.acquire().await?;
-    let actor = authenticate(&mut db, bearer(&headers)?).await?;
+    let (mut db, actor) = authenticate(&app, bearer(&headers)?).await?;
     owner(&actor)?;
     let name = required(&input, "name", 120)?;
     let context = input["context"].as_str().unwrap_or_default();
@@ -195,6 +224,7 @@ async fn create_channel(
         .bind(context)
         .execute(&mut *db)
         .await?;
+    db.commit().await?;
     Ok(Json(
         json!({"id":id,"name":name,"context":context,"cursor":0}),
     ))

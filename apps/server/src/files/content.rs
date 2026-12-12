@@ -90,10 +90,10 @@ async fn upload(
 ) -> Result<Json<Value>> {
     let token = bearer(&headers)?;
     let object = {
-        let mut db = app.pool.acquire().await?;
-        let actor = authenticate(&mut db, token).await?;
+        let (mut db, actor) = authenticate(&app, token).await?;
         let object = Object::load(&mut db, &actor, &id).await?;
         object.check_pending(&actor)?;
+        db.commit().await?;
         object
     };
     let _permit = TRANSFERS
@@ -112,8 +112,7 @@ async fn upload(
 
     // Reauthorize after reading the request. Claim this key exactly once, even
     // if two servers receive simultaneous retries. Roll back on storage error.
-    let mut tx = app.pool.begin().await?;
-    let current = authenticate(&mut tx, token).await?;
+    let (mut tx, current) = authenticate(&app, token).await?;
     let current_object = Object::load(&mut tx, &current, &id).await?;
     current_object.check_pending(&current)?;
     let claim = sqlx::query(
@@ -172,12 +171,12 @@ async fn download(
 ) -> Result<impl IntoResponse> {
     let token = bearer(&headers)?;
     let (actor, object) = {
-        let mut db = app.pool.acquire().await?;
-        let actor = authenticate(&mut db, token).await?;
+        let (mut db, actor) = authenticate(&app, token).await?;
         let object = Object::load(&mut db, &actor, &id).await?;
         if !object.ready {
             return Err(Error::not_found());
         }
+        db.commit().await?;
         (actor, object)
     };
     let _permit = TRANSFERS
@@ -188,9 +187,9 @@ async fn download(
         .verified(&object.path(&actor, &id), object.size, &object.sha256)
         .await?;
     // A principal may lose access while a remote object is in flight.
-    let mut db = app.pool.acquire().await?;
-    let current = authenticate(&mut db, token).await?;
+    let (mut db, current) = authenticate(&app, token).await?;
     authorize(&mut db, &current, &object.channel_id).await?;
+    db.commit().await?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/octet-stream"),

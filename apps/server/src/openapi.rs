@@ -81,7 +81,7 @@ fn document() -> Value {
         "security":[{"principal":[]}],
         "components":{
             "securitySchemes":{
-                "principal":{"type":"http","scheme":"bearer","description":"Workspace principal token"},
+                "principal":{"type":"http","scheme":"bearer","description":"Supabase user access token, scoped agent credential, or standalone board token"},
                 "provisioning":{"type":"http","scheme":"bearer","description":"Server provisioning token"}
             },
             "responses":{"Failure":{"description":"Request rejected. Application errors carry a stable error code.",
@@ -191,6 +191,14 @@ fn operation(name: &str, summary: &str, method: &str, path: &str, mut schema: Va
 
 fn administration(paths: &mut Value) {
     let text = json!({"type":"string","minLength":1});
+    let session = "/v1/session";
+    paths[session]["post"] = operation(
+        "open_session",
+        "Open an existing Supabase membership, create a personal workspace or claim a member invitation.",
+        "post",
+        session,
+        json!({"type":"object", "properties":{"name":text,"invite_token":text}}),
+    );
     let workspace = "/v1/workspaces";
     let mut provision = operation(
         "create_workspace",
@@ -310,7 +318,7 @@ mod tests {
         for tool in crate::mcp::tools() {
             assert!(operations.contains(tool.name.as_ref()));
         }
-        assert_eq!(operations.len(), 28);
+        assert_eq!(operations.len(), 29);
 
         fn check_refs(root: &Value, node: &Value) {
             if let Some(path) = node["$ref"].as_str() {
