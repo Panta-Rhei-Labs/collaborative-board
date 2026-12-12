@@ -1,7 +1,7 @@
 //! Network and disk operations run on the Iced Tokio executor.
 mod auth;
 use auth::Credential;
-pub use auth::{Login, PendingLogin, Social, Supabase};
+pub use auth::{Login, PendingLogin, Supabase};
 use reqwest::{Client, Method, RequestBuilder, Url, redirect::Policy};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};

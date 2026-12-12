@@ -1,7 +1,7 @@
 //! Browser approval is separate from claiming an invitation. Once the board
 //! request starts it may commit, so cancellation is offered only before that.
 use super::{Board, Msg, Task, api};
-use api::{PendingLogin, Social};
+use api::PendingLogin;
 
 impl Board {
     pub(super) fn validate_workspace(&self) -> Result<(), &'static str> {
@@ -17,7 +17,7 @@ impl Board {
         Ok(())
     }
 
-    pub(super) fn start_social(&mut self, choice: Social) -> Task<Msg> {
+    pub(super) fn start_github(&mut self) -> Task<Msg> {
         let Some(Ok(provider)) = self.provider.clone() else {
             return Task::none();
         };
@@ -26,19 +26,19 @@ impl Board {
             self.error = error.into();
             return Task::none();
         }
-        match &self.providers {
-            Some(Ok(available)) if available.contains(&choice) => {}
+        match &self.github_enabled {
+            Some(Ok(true)) => {}
             Some(Ok(_)) => {
-                self.error = format!(
-                    "{} is off. For local setup, see supabase/README.md or continue with email.",
-                    choice.name()
-                );
+                self.error = "GitHub is off. For local setup, see supabase/README.md or continue with email.".into();
                 return Task::none();
             }
             Some(Err(_)) => {
                 self.error.clear();
-                self.providers = None;
-                return Task::perform(async move { provider.providers().await }, Msg::Providers);
+                self.github_enabled = None;
+                return Task::perform(
+                    async move { provider.github_enabled().await },
+                    Msg::GitHubEnabled,
+                );
             }
             None => return Task::none(),
         }
@@ -47,8 +47,7 @@ impl Board {
         self.error.clear();
         self.generation += 1;
         let generation = self.generation;
-        self.social = Some(choice);
-        let (task, handle) = Task::perform(provider.social(choice), move |result| {
+        let (task, handle) = Task::perform(provider.github(), move |result| {
             Msg::BrowserReturned(generation, Box::new(result))
         })
         .abortable();
@@ -61,7 +60,7 @@ impl Board {
         generation: u64,
         result: api::Result<PendingLogin>,
     ) -> Task<Msg> {
-        if generation != self.generation || self.social.is_none() {
+        if generation != self.generation || self.browser_task.is_none() {
             // A callback may have completed while Cancel was queued.
             return match result {
                 Ok(login) => Task::perform(login.cancel(), move |r| Msg::SignedOut(generation, r)),
@@ -69,7 +68,6 @@ impl Board {
             };
         }
         self.browser_task = None;
-        self.social = None;
         match result {
             Err(error) => {
                 self.loading = false;
@@ -106,10 +104,9 @@ impl Board {
     }
 
     pub(super) fn cancel_social(&mut self) -> Task<Msg> {
-        if self.social.is_none() && self.pending_login.is_none() {
+        if self.browser_task.is_none() && self.pending_login.is_none() {
             return Task::none();
         }
-        self.social = None;
         self.browser_task = None;
         self.loading = false;
         self.generation += 1;
@@ -127,7 +124,7 @@ mod tests {
 
     fn board() -> Board {
         Board {
-            providers: Some(Ok(vec![Social::GitHub, Social::Google])),
+            github_enabled: Some(Ok(true)),
             provider: Some(api::Supabase::new(
                 "http://127.0.0.1:3300",
                 "http://127.0.0.1:54321",
@@ -144,14 +141,14 @@ mod tests {
         let _ = board.update(Msg::Invitation("invite".into()));
         let _ = board.update(Msg::TogglePassword);
         let _ = board.update(Msg::Password("fixture".into()));
-        let attempt = board.update(Msg::Social(Social::GitHub));
+        let attempt = board.update(Msg::GitHub);
         let generation = board.generation;
         assert!(board.loading && board.browser_task.is_some());
         assert!(board.login.password.is_empty() && !board.show_password);
-        let _ = board.update(Msg::Social(Social::Google));
-        assert_eq!(board.social, Some(Social::GitHub));
+        let _ = board.update(Msg::GitHub);
+        assert!(board.browser_task.is_some());
         let _ = board.update(Msg::CancelSocial);
-        assert!(board.social.is_none() && board.browser_task.is_none() && !board.loading);
+        assert!(board.browser_task.is_none() && !board.loading);
         drop(attempt);
         let _ = board.update(Msg::BrowserReturned(
             generation,
@@ -172,10 +169,12 @@ mod tests {
             let _ = board.update(Msg::Invitation(input.into()));
             let _ = board.update(Msg::Email("user@example.org".into()));
             let _ = board.update(Msg::Password("fixture".into()));
-            for msg in [Msg::Connect, Msg::Social(Social::Google)] {
+            for msg in [Msg::Connect, Msg::GitHub] {
                 let _ = board.update(msg);
                 assert!(
-                    !board.loading && board.social.is_none() && board.error.contains("invitation")
+                    !board.loading
+                        && board.browser_task.is_none()
+                        && board.error.contains("invitation")
                 );
             }
         }
@@ -200,22 +199,26 @@ mod tests {
     #[test]
     fn discovery_failure_allows_retry_without_promising_a_browser() {
         let mut board = board();
-        let _ = board.update(Msg::Providers(Err(api::OFFLINE.into())));
-        let _ = board.update(Msg::Social(Social::GitHub));
-        assert!(board.providers.is_none() && board.social.is_none() && board.error.is_empty());
-        let _ = board.update(Msg::Providers(Ok(vec![Social::GitHub])));
-        let _ = board.update(Msg::Social(Social::GitHub));
-        assert_eq!(board.social, Some(Social::GitHub));
+        let _ = board.update(Msg::GitHubEnabled(Err(api::OFFLINE.into())));
+        let _ = board.update(Msg::GitHub);
+        assert!(
+            board.github_enabled.is_none()
+                && board.browser_task.is_none()
+                && board.error.is_empty()
+        );
+        let _ = board.update(Msg::GitHubEnabled(Ok(true)));
+        let _ = board.update(Msg::GitHub);
+        assert!(board.browser_task.is_some());
     }
 
     #[test]
     fn disabled_provider_preserves_the_email_form() {
         let mut board = board();
-        board.providers = Some(Ok(vec![]));
+        board.github_enabled = Some(Ok(false));
         let _ = board.update(Msg::Password("fixture".into()));
         let _ = board.update(Msg::TogglePassword);
-        let _ = board.update(Msg::Social(Social::GitHub));
-        assert!(!board.show_password && board.social.is_none() && !board.loading);
+        let _ = board.update(Msg::GitHub);
+        assert!(!board.show_password && board.browser_task.is_none() && !board.loading);
         assert_eq!(board.login.password, "fixture");
         assert!(board.error.contains("GitHub"));
     }

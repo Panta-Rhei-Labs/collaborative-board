@@ -20,28 +20,6 @@ const ADDRESS: &str = "127.0.0.1:3311";
 const CANCELLED: &str = "Browser sign-in was cancelled or denied. Please try again.";
 const OPEN_ERROR: &str = "Could not open the default browser. Check your browser settings.";
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
-pub enum Social {
-    GitHub,
-    Google,
-}
-
-impl Social {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::GitHub => "GitHub",
-            Self::Google => "Google",
-        }
-    }
-
-    fn id(self) -> &'static str {
-        match self {
-            Self::GitHub => "github",
-            Self::Google => "google",
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct PendingLogin {
     api: Api,
@@ -63,7 +41,7 @@ impl PendingLogin {
 }
 
 impl Supabase {
-    pub async fn providers(&self) -> Result<Vec<Social>> {
+    pub async fn github_enabled(&self) -> Result<bool> {
         let request = client()?
             .get(format!("{}/settings", self.auth))
             .header("apikey", &self.key);
@@ -71,26 +49,21 @@ impl Supabase {
             .await
             .map_err(|error| if error == OFFLINE { OFFLINE } else { AUTH_BUSY })?;
         let settings: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| AUTH_BUSY)?;
-        let external = settings["external"].as_object().ok_or(AUTH_BUSY)?;
-        Ok([Social::GitHub, Social::Google]
-            .into_iter()
-            .filter(|p| external.get(p.id()).and_then(|v| v.as_bool()) == Some(true))
-            .collect())
+        settings["external"]["github"]
+            .as_bool()
+            .ok_or_else(|| AUTH_BUSY.into())
     }
 
-    pub async fn social(self, provider: Social) -> Result<PendingLogin> {
+    pub async fn github(self) -> Result<PendingLogin> {
         let listener = TcpListener::bind(ADDRESS)
             .await
             .map_err(|_| "Cannot listen on port 3311. Close other sign-in attempts and retry.")?;
-        self.browser_login(provider, listener, |url| {
-            webbrowser::open(url.as_str()).is_ok()
-        })
-        .await
+        self.browser_login(listener, |url| webbrowser::open(url.as_str()).is_ok())
+            .await
     }
 
     async fn browser_login(
         self,
-        provider: Social,
         listener: TcpListener,
         open: impl FnOnce(Url) -> bool + Send + 'static,
     ) -> Result<PendingLogin> {
@@ -103,7 +76,7 @@ impl Supabase {
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         let mut url = Url::parse(&format!("{}/authorize", self.auth)).map_err(|_| AUTH_BUSY)?;
         url.query_pairs_mut()
-            .append_pair("provider", provider.id())
+            .append_pair("provider", "github")
             .append_pair("redirect_to", &format!("http://{host}{path}"))
             .append_pair("code_challenge", &challenge)
             .append_pair("code_challenge_method", "s256");
@@ -214,7 +187,7 @@ mod tests {
         let claim = send.clone();
         let settings = |headers: HeaderMap| async move {
             assert_eq!(headers["apikey"], KEY);
-            Json(json!({"external":{"github":true, "google":false,"email":true}}))
+            Json(json!({"external":{"github":true,"email":true}}))
         };
         let token = move |uri: Uri, headers: HeaderMap, Json(input): Json<Value>| async move {
             assert_eq!(uri.query(), Some("grant_type=pkce"));
@@ -249,21 +222,21 @@ mod tests {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let auth = Supabase::new(&origin, &origin, KEY.into()).unwrap();
-        assert_eq!(auth.providers().await.unwrap(), [Social::GitHub]);
+        assert!(auth.github_enabled().await.unwrap());
         let browser = client().unwrap();
-        for provider in [Social::GitHub, Social::Google] {
+        for confirm in [true, false] {
             let (launch, url) = oneshot::channel();
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
             let task = tokio::spawn(
                 auth.clone()
-                    .browser_login(provider, listener, move |url| launch.send(url).is_ok()),
+                    .browser_login(listener, move |url| launch.send(url).is_ok()),
             );
             let url = url.await.unwrap();
             assert_eq!(url.path(), "/auth/v1/authorize");
             let params: HashMap<_, _> = url.query_pairs().collect();
             assert_eq!(params.len(), 4);
-            assert_eq!(params["provider"], provider.id());
+            assert_eq!(params["provider"], "github");
             assert_eq!(params["code_challenge_method"], "s256");
             let redirect = &params["redirect_to"];
             assert!(redirect.starts_with(&format!("http://{address}/auth/callback/")));
@@ -288,7 +261,7 @@ mod tests {
             assert_eq!(pending.email(), "test@example.org");
             assert_eq!(events.try_recv().unwrap(), params["code_challenge"]);
             assert!(events.try_recv().is_err());
-            if provider == Social::GitHub {
+            if confirm {
                 pending
                     .finish(String::new(), "invitation".into())
                     .await
@@ -308,9 +281,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let auth = Supabase::new("https://example.org", "https://example.org", KEY.into()).unwrap();
         let (launch, ready) = oneshot::channel();
-        let task = tokio::spawn(
-            auth.browser_login(Social::Google, listener, move |_| launch.send(()).is_ok()),
-        );
+        let task = tokio::spawn(auth.browser_login(listener, move |_| launch.send(()).is_ok()));
         ready.await.unwrap();
         task.abort();
         assert!(task.await.is_err());

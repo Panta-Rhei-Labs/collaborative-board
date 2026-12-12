@@ -24,11 +24,6 @@
         "enabled": false,
         "client_id": "",
         "secret": ""
-      },
-      "google": {
-        "enabled": false,
-        "client_id": "",
-        "secret": ""
       }
     },
     "enable_signup": true,

@@ -4,7 +4,7 @@ mod oauth;
 use super::{
     Api, Client, Method, OFFLINE, Person, RequestBuilder, Result, UNAUTHORIZED, client, origin_url,
 };
-pub use oauth::{PendingLogin, Social};
+pub use oauth::PendingLogin;
 use serde::Deserialize;
 use serde_json::json;
 use std::{

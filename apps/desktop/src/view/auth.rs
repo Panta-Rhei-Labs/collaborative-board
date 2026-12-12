@@ -1,5 +1,5 @@
 use super::{BOLD, Button, El, Icon, SERIF, style, tool};
-use crate::{Board, Msg, api::Social};
+use crate::{Board, Msg};
 use iced::{
     Color, Fill,
     Length::FillPortion,
@@ -40,7 +40,7 @@ impl Board {
     fn login_panel(&self, compact: bool) -> El<'_> {
         let heading = if self.pending_login.is_some() {
             "Confirm account"
-        } else if self.social.is_some() {
+        } else if self.browser_task.is_some() {
             "Browser sign-in"
         } else if self.loading {
             "Connecting…"
@@ -88,12 +88,9 @@ impl Board {
                 .push(cancel())
                 .into();
         }
-        if let Some(provider) = self.social {
-            let name = provider.name();
+        if self.browser_task.is_some() {
             return panel
-                .push(text(format!(
-                    "Finish signing in with {name} in your browser."
-                )))
+                .push(text("Finish signing in with GitHub in your browser."))
                 .push(cancel())
                 .into();
         }
@@ -140,13 +137,10 @@ impl Board {
             Some(Ok(_)) => {}
         }
 
-        let github = self.provider_button(Social::GitHub, compact);
-        let google = self.provider_button(Social::Google, compact);
-        let providers = column![github, google].spacing(if compact { 6 } else { 10 });
         let login = &self.login;
         let separator = || rule::horizontal(1).style(style::divider);
         panel = panel
-            .push(providers)
+            .push(self.github_button(compact))
             .push(
                 row![
                     separator(),
@@ -249,18 +243,17 @@ impl Board {
             .into()
     }
 
-    fn provider_button(&self, provider: Social, compact: bool) -> El<'_> {
-        let name = provider.name();
+    fn github_button(&self, compact: bool) -> El<'_> {
         let mut content = row![
-            canvas(ProviderMark(provider)).width(20).height(20),
-            text(format!("Continue with {name}")).font(BOLD).size(15),
+            canvas(GitHubMark).width(20).height(20),
+            text("Continue with GitHub").font(BOLD).size(15),
         ]
         .align_y(Vertical::Center)
         .spacing(10);
-        let status = match &self.providers {
+        let status = match &self.github_enabled {
             None => Some("Checking…"),
             Some(Err(_)) => Some("Retry connection"),
-            Some(Ok(list)) if !list.contains(&provider) => Some("Setup needed"),
+            Some(Ok(false)) => Some("Setup needed"),
             Some(Ok(_)) => None,
         };
         if let Some(status) = status {
@@ -271,7 +264,7 @@ impl Board {
                 .style(Button::Outlined.style())
                 .width(Fill)
                 .padding(if compact { 7 } else { 11 })
-                .on_press_maybe(self.providers.is_some().then_some(Msg::Social(provider))),
+                .on_press_maybe(self.github_enabled.is_some().then_some(Msg::GitHub)),
         )
     }
 }
@@ -306,9 +299,9 @@ fn cancel() -> El<'static> {
         .into()
 }
 
-struct ProviderMark(Social);
+struct GitHubMark;
 
-impl canvas::Program<Msg> for ProviderMark {
+impl canvas::Program<Msg> for GitHubMark {
     type State = ();
     fn draw(
         &self,
@@ -321,106 +314,29 @@ impl canvas::Program<Msg> for ProviderMark {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
         let ink = theme.palette().text;
         let at = Point::new;
-        match self.0 {
-            Social::Google => draw_google(&mut frame),
-            Social::GitHub => frame.fill(
-                &canvas::Path::new(|p| {
-                    p.move_to(at(7., 19.));
-                    p.bezier_curve_to(at(-3.2, 15.5), at(0., 0.7), at(10., 0.7));
-                    p.bezier_curve_to(at(20., 0.7), at(23.2, 15.5), at(13., 19.));
-                    p.line_to(at(13., 16.3));
-                    p.quadratic_curve_to(at(13., 15.), at(12., 14.));
-                    p.quadratic_curve_to(at(18., 13.4), at(15.5, 7.7));
-                    p.quadratic_curve_to(at(16., 6.), at(15.5, 5.));
-                    p.quadratic_curve_to(at(14., 5.), at(12.6, 6.2));
-                    p.quadratic_curve_to(at(10., 5.4), at(7.4, 6.2));
-                    p.quadratic_curve_to(at(6., 5.), at(4.5, 5.));
-                    p.quadratic_curve_to(at(4., 6.), at(4.5, 7.7));
-                    p.quadratic_curve_to(at(2., 13.4), at(8., 14.));
-                    p.line_to(at(7.2, 15.4));
-                    p.bezier_curve_to(at(5., 16.), at(5.6, 13.4), at(3.2, 13.9));
-                    p.bezier_curve_to(at(5., 14.6), at(4., 17.3), at(7., 16.8));
-                    p.close();
-                }),
-                ink,
-            ),
-        }
+        frame.fill(
+            &canvas::Path::new(|p| {
+                p.move_to(at(7., 19.));
+                p.bezier_curve_to(at(-3.2, 15.5), at(0., 0.7), at(10., 0.7));
+                p.bezier_curve_to(at(20., 0.7), at(23.2, 15.5), at(13., 19.));
+                p.line_to(at(13., 16.3));
+                p.quadratic_curve_to(at(13., 15.), at(12., 14.));
+                p.quadratic_curve_to(at(18., 13.4), at(15.5, 7.7));
+                p.quadratic_curve_to(at(16., 6.), at(15.5, 5.));
+                p.quadratic_curve_to(at(14., 5.), at(12.6, 6.2));
+                p.quadratic_curve_to(at(10., 5.4), at(7.4, 6.2));
+                p.quadratic_curve_to(at(6., 5.), at(4.5, 5.));
+                p.quadratic_curve_to(at(4., 6.), at(4.5, 7.7));
+                p.quadratic_curve_to(at(2., 13.4), at(8., 14.));
+                p.line_to(at(7.2, 15.4));
+                p.bezier_curve_to(at(5., 16.), at(5.6, 13.4), at(3.2, 13.9));
+                p.bezier_curve_to(at(5., 14.6), at(4., 17.3), at(7., 16.8));
+                p.close();
+            }),
+            ink,
+        );
         vec![frame.into_geometry()]
     }
-}
-
-// Google Identity's four paths in the original 40 px button coordinates.
-// https://developers.google.com/static/identity/images/branding_guideline_sample_lt_sq_sl.svg
-fn draw_google(frame: &mut canvas::Frame) {
-    let at = Point::new;
-    frame.translate(iced::Vector::new(-10., -10.));
-    frame.fill(
-        &canvas::Path::new(|p| {
-            p.move_to(at(29.6, 20.2273));
-            p.bezier_curve_to(
-                at(29.6, 19.5182),
-                at(29.5364, 18.8364),
-                at(29.4182, 18.1818),
-            );
-            p.line_to(at(20., 18.1818));
-            p.line_to(at(20., 22.05));
-            p.line_to(at(25.3818, 22.05));
-            p.bezier_curve_to(at(25.15, 23.3), at(24.4455, 24.3591), at(23.3864, 25.0682));
-            p.line_to(at(23.3864, 27.5773));
-            p.line_to(at(26.6182, 27.5773));
-            p.bezier_curve_to(at(28.5091, 25.8364), at(29.6, 23.2727), at(29.6, 20.2273));
-            p.close();
-        }),
-        iced::color!(0x4285f4),
-    );
-    frame.fill(
-        &canvas::Path::new(|p| {
-            p.move_to(at(20., 30.));
-            p.bezier_curve_to(at(22.7, 30.), at(24.9636, 29.1045), at(26.6181, 27.5773));
-            p.line_to(at(23.3863, 25.0682));
-            p.bezier_curve_to(at(22.4909, 25.6682), at(21.3454, 26.0227), at(20., 26.0227));
-            p.bezier_curve_to(
-                at(17.3954, 26.0227),
-                at(15.1909, 24.2636),
-                at(14.4045, 21.9),
-            );
-            p.line_to(at(11.0636, 21.9));
-            p.line_to(at(11.0636, 24.4909));
-            p.bezier_curve_to(at(12.7091, 27.7591), at(16.0909, 30.), at(20., 30.));
-            p.close();
-        }),
-        iced::color!(0x34a853),
-    );
-    frame.fill(
-        &canvas::Path::new(|p| {
-            p.move_to(at(14.4045, 21.9));
-            p.bezier_curve_to(at(14.2045, 21.3), at(14.0909, 20.6591), at(14.0909, 20.));
-            p.bezier_curve_to(at(14.0909, 19.3409), at(14.2045, 18.7), at(14.4045, 18.1));
-            p.line_to(at(14.4045, 15.5091));
-            p.line_to(at(11.0636, 15.5091));
-            p.bezier_curve_to(at(10.3864, 16.8591), at(10., 18.3864), at(10., 20.));
-            p.bezier_curve_to(at(10., 21.6136), at(10.3864, 23.1409), at(11.0636, 24.4909));
-            p.close();
-        }),
-        iced::color!(0xfbbc04),
-    );
-    frame.fill(
-        &canvas::Path::new(|p| {
-            p.move_to(at(20., 13.9773));
-            p.bezier_curve_to(
-                at(21.4681, 13.9773),
-                at(22.7863, 14.4818),
-                at(23.8227, 15.4727),
-            );
-            p.line_to(at(26.6909, 12.6045));
-            p.bezier_curve_to(at(24.9591, 10.9909), at(22.6954, 10.), at(20., 10.));
-            p.bezier_curve_to(at(16.0909, 10.), at(12.7091, 12.2409), at(11.0636, 15.5091));
-            p.line_to(at(14.4045, 18.1));
-            p.bezier_curve_to(at(15.1909, 15.7364), at(17.3954, 13.9773), at(20., 13.9773));
-            p.close();
-        }),
-        iced::color!(0xe94235),
-    );
 }
 
 struct Valley;

@@ -84,15 +84,11 @@ def configure_test(directory, project):
     folder = directory / "supabase"
     folder.mkdir()
     (folder / "config.jsonc").write_text(json.dumps(config))
-    # Exercise both providers through the same CLI overrides as development.
-    # Never copy real OAuth credentials into the disposable project.
+    # Use the same CLI overrides as development without real credentials.
     (folder / ".env").write_text(
-        "".join(
-            f"SUPABASE_AUTH_EXTERNAL_{provider}_ENABLED=true\n"
-            f"SUPABASE_AUTH_EXTERNAL_{provider}_CLIENT_ID=board-fixture\n"
-            f"SUPABASE_AUTH_EXTERNAL_{provider}_SECRET={secrets.token_hex(32)}\n"
-            for provider in ("GITHUB", "GOOGLE")
-        )
+        "SUPABASE_AUTH_EXTERNAL_GITHUB_ENABLED=true\n"
+        "SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID=board-fixture\n"
+        f"SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET={secrets.token_hex(32)}\n"
     )
 
 

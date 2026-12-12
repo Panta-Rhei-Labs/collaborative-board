@@ -60,8 +60,8 @@ enum Msg {
     ToggleSignup,
     ToggleInvitation,
     TogglePassword,
-    Providers(api::Result<Vec<api::Social>>),
-    Social(api::Social),
+    GitHubEnabled(api::Result<bool>),
+    GitHub,
     BrowserReturned(u64, Box<api::Result<api::PendingLogin>>),
     ConfirmSocial,
     CancelSocial,
@@ -112,8 +112,7 @@ struct Board {
     login: api::Login,
     show_password: bool,
     show_invitation: bool,
-    providers: Option<api::Result<Vec<api::Social>>>,
-    social: Option<api::Social>,
+    github_enabled: Option<api::Result<bool>>,
     browser_task: Option<iced::task::Handle>,
     pending_login: Option<api::PendingLogin>,
     invitation_email: Option<String>,
@@ -172,7 +171,10 @@ impl Board {
             ..Default::default()
         };
         let task = if let Some(Ok(auth)) = app.provider.clone() {
-            Task::perform(async move { auth.providers().await }, Msg::Providers)
+            Task::perform(
+                async move { auth.github_enabled().await },
+                Msg::GitHubEnabled,
+            )
         } else if app.token.is_empty() {
             Task::none()
         } else {
@@ -405,7 +407,7 @@ impl Board {
                     | Msg::ToggleSignup
                     | Msg::ToggleInvitation
                     | Msg::TogglePassword
-                    | Msg::Social(_)
+                    | Msg::GitHub
             )
         {
             return Task::none();
@@ -447,8 +449,8 @@ impl Board {
                 }
                 self.error.clear();
             }
-            Msg::Providers(providers) => self.providers = Some(providers),
-            Msg::Social(choice) => return self.start_social(choice),
+            Msg::GitHubEnabled(github_enabled) => self.github_enabled = Some(github_enabled),
+            Msg::GitHub => return self.start_github(),
             Msg::BrowserReturned(generation, result) => {
                 return self.browser_returned(generation, *result);
             }
@@ -488,7 +490,7 @@ impl Board {
                 *self = Self {
                     origin: self.origin.clone(),
                     provider: self.provider.clone(),
-                    providers: std::mem::take(&mut self.providers),
+                    github_enabled: std::mem::take(&mut self.github_enabled),
                     generation,
                     dark: self.dark,
                     ..Default::default()
@@ -673,7 +675,7 @@ impl Board {
                 match key {
                     Tab if modifiers.shift() => return operation::focus_previous(),
                     Tab => return operation::focus_next(),
-                    Escape if self.social.is_some() || self.pending_login.is_some() => {
+                    Escape if self.browser_task.is_some() || self.pending_login.is_some() => {
                         return self.cancel_social();
                     }
                     _ if self.directory.actor.id.is_empty() => {}
