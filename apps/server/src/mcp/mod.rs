@@ -112,3 +112,7 @@ impl ServerHandler for Board {
         .into())
     }
 }
+
+pub(crate) fn tools() -> impl Iterator<Item = &'static Tool> {
+    CATALOG.iter().map(|entry| &entry.tool)
+}

@@ -28,7 +28,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             )
         }
         Err(env::VarError::NotPresent) if !migrate_only => {
-            eprintln!("No DATABASE_URL set. Only health checks are enabled.");
+            eprintln!(
+                "No DATABASE_URL set. Only health checks and the API specification are enabled."
+            );
             None
         }
         _ => return Err("DATABASE_URL is required".into()),
