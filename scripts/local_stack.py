@@ -1,7 +1,7 @@
 """Run the native board on local Supabase, or test a disposable project."""
 
 import argparse
-import http.client
+import fcntl
 import json
 import os
 import secrets
@@ -10,7 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-import time
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -182,23 +182,25 @@ def migrate(binary, status, project):
 
 @contextmanager
 def server(binary, env, port):
-    process = subprocess.Popen([binary], env=env)
+    process = subprocess.Popen([binary], env=env, stderr=subprocess.PIPE, text=True)
+    listening = threading.Event()
+
+    def relay():
+        # Confirm this child owns the port. A health probe could reach another process.
+        for line in process.stderr:
+            if line.strip() == f"Listening on http://127.0.0.1:{port}":
+                listening.set()
+            print(line, file=sys.stderr, end="")
+
+    threading.Thread(target=relay, daemon=True).start()
     try:
         for _ in range(100):
             if process.poll() is not None:
                 raise SystemExit("Rust server exited during startup")
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=1)
-            try:
-                conn.request("GET", "/healthz")
-                if conn.getresponse().read() == b"ok":
-                    break
-            except OSError:
-                pass
-            finally:
-                conn.close()
-            time.sleep(0.1)
+            if listening.wait(0.1):
+                break
         else:
-            raise SystemExit("Rust server health check timed out")
+            raise SystemExit("Rust server startup timed out")
         yield
     finally:
         if process.poll() is None:
@@ -214,6 +216,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("test", "desktop"))
     test = parser.parse_args().mode == "test"
+    # Keep one persistent launcher per checkout through desktop shutdown.
+    with (ROOT / "supabase/config.jsonc").open() as config:
+        if not test:
+            try:
+                fcntl.flock(config, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SystemExit("The local desktop is already running") from None
+        run(test)
+
+
+def run(test):
     target = Path(os.getenv("CARGO_TARGET_DIR", "target")) / (
         "debug" if test else "release"
     )
