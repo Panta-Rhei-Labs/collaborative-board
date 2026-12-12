@@ -84,7 +84,7 @@ impl Board {
 
         let rail = column![
             column![
-                canvas(Landscape).width(Fill).height(51),
+                canvas(Meadow::Banner).width(Fill).height(51),
                 container(text("Collaboration Board").font(SERIF).size(15)).center_x(Fill)
             ]
             .spacing(9)

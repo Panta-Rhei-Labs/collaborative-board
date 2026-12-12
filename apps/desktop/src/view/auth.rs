@@ -1,9 +1,9 @@
 use super::{BOLD, Button, El, Icon, SERIF, style, tool};
 use crate::{Board, Msg};
 use iced::{
-    Color, Fill,
+    Fill,
     Length::FillPortion,
-    Point, Size, Theme,
+    Point, Theme,
     alignment::Vertical,
     widget::{
         button, canvas, column, container, responsive, row, rule, scrollable, space, stack, text,
@@ -26,7 +26,7 @@ impl Board {
             ]
             .spacing(16)
             .padding(iced::padding::left(inset).top((size.height * 0.10).min(104.)));
-            let scene = stack![canvas(Valley).width(Fill).height(Fill), brand]
+            let scene = stack![canvas(super::Meadow::Cover).width(Fill).height(Fill), brand]
                 .width(FillPortion(46))
                 .height(Fill);
             let form = container(scrollable(self.login_panel(compact)).width(428))
@@ -336,203 +336,5 @@ impl canvas::Program<Msg> for GitHubMark {
             ink,
         );
         vec![frame.into_geometry()]
-    }
-}
-
-struct Valley;
-
-impl canvas::Program<Msg> for Valley {
-    // Keep the scene while editing a field. Canvas invalidates size changes.
-    type State = (canvas::Cache, std::cell::Cell<bool>);
-
-    fn draw(
-        &self,
-        (cache, previous): &Self::State,
-        renderer: &iced::Renderer,
-        theme: &Theme,
-        bounds: iced::Rectangle,
-        _: iced::mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let dark = theme.extended_palette().is_dark;
-        if previous.replace(dark) != dark {
-            cache.clear();
-        }
-        vec![cache.draw(renderer, bounds.size(), |frame| draw_valley(frame, dark))]
-    }
-}
-
-fn draw_valley(frame: &mut canvas::Frame, dark: bool) {
-    // Sky, highlights, sun, distant peaks, foothills, woods, banks, silhouette.
-    let tones = if dark {
-        [39, 103, 233, 81, 61, 43, 29, 15]
-    } else {
-        [240, 255, 38, 203, 160, 119, 73, 30]
-    };
-    let unit = (frame.width() / 184.)
-        .min(frame.height() / 120.)
-        .round()
-        .max(1.);
-    let w = (frame.width() / unit).ceil() as usize;
-    let h = (frame.height() / unit).ceil() as usize;
-    if w < 2 || h < 2 {
-        return;
-    }
-    let horizon = h * 2 / 3;
-    let mut pixels = vec![0u8; w * h];
-    let sun_x = w * 7 / 10;
-    let sun_y = h * 9 / 20;
-    let radius = (w / 13).min(h / 12);
-    let noise = |x: usize, y: usize| ((x * 313 + y * 797 + x * y * 53) % 127) as f32 / 127.;
-    for x in 0..w {
-        let u = x as f32 / w as f32;
-        // Three broken ridges, falling towards the water.
-        let ridge = |height: f32| (h as f32 * height) as usize;
-        let far = ridge(
-            0.43 + ((u - 0.24) * 2.3).sin().abs() * 0.13
-                + 0.025 * (u * 21.).cos()
-                + 0.01 * (u * 108.).sin()
-                + 0.01 * noise(x, 53),
-        );
-        let middle =
-            ridge(0.46 + 0.14 * (u * 3.15).sin() + 0.016 * (u * 27.).sin() + 0.008 * noise(x, 7));
-        let near =
-            ridge(0.51 + 0.14 * (u * 2.93).sin() + 0.018 * (u * 15.).cos() + 0.009 * noise(x, 19));
-        for y in 0..horizon {
-            let grain = noise(x, y);
-            let pixel = if y >= near {
-                5
-            } else if y >= middle {
-                4
-            } else if y >= far {
-                let snow = 0.50 + 0.022 * (u * 58.).sin() + 0.012 * grain;
-                if y < ridge(snow) && grain > 0.18 {
-                    1
-                } else {
-                    3
-                }
-            } else if sun_x.abs_diff(x).pow(2) + sun_y.abs_diff(y).pow(2) < radius.pow(2) {
-                2
-            } else if dark && y > h / 3 && grain > 0.985 && x % 3 == 0 {
-                1
-            } else {
-                0
-            };
-            pixels[y * w + x] = pixel;
-        }
-    }
-    for x in 0..w {
-        for y in horizon..h {
-            let v = (y - horizon) as f32 / (h - horizon) as f32;
-            let drift = (noise(x / 6, y) * 19. * v) as usize;
-            let reflected = pixels[(2 * horizon - y - 1) * w + (x + drift).min(w - 1)];
-            let glint = sun_x.abs_diff(x) < radius / 2 + (v * noise(x / 4, y) * 26.) as usize;
-            pixels[y * w + x] = if glint && noise(x / 5, y) > 0.52 {
-                if dark { 2 } else { 1 }
-            } else if noise(x / 8, y) > 0.85 {
-                if dark { 1 } else { 3 }
-            } else if reflected > 3 {
-                reflected - 1
-            } else if reflected == 3 {
-                3
-            } else {
-                0
-            };
-        }
-    }
-
-    // Wind streaks and the stepped shorelines.
-    for (x, y, len) in [
-        (2, 39, 15),
-        (10, 38, 12),
-        (48, 45, 10),
-        (79, 41, 13),
-        (87, 40, 4),
-    ] {
-        let start = h * y / 100 * w + w * x / 100;
-        pixels[start..start + w * len / 100].fill(if dark { 5 } else { 1 });
-    }
-    for (left, right, level, shade) in [
-        (0.46, 0.78, 0.67, 6),
-        (0.29, 0.88, 0.77, 7),
-        (0.16, 0.59, 0.99, 7),
-    ] {
-        for x in 0..w {
-            let u = x as f32 / w as f32;
-            let distance = (left - u).max(u - right);
-            if distance <= 0. {
-                continue;
-            }
-            let base = ((h as f32 * (level - distance * distance * 0.52 + 0.015 * (u * 27.).cos()))
-                as usize)
-                .min(h - 1);
-            let bottom = if level > 0.9 {
-                h
-            } else {
-                (base + 2 + (distance * h as f32 * 0.4) as usize).min(h)
-            };
-            for y in base..bottom {
-                pixels[y * w + x] = shade;
-            }
-            if x % 4 == 0 {
-                let size = 3
-                    + (distance * noise(x, 11) * h as f32 * if shade == 6 { 0.53 } else { 1.33 })
-                        as usize;
-                for dy in 0..size.min(base) {
-                    let tier = (size - dy) % 9;
-                    let span = ((size - dy) as f32 * (0.11 + 0.012 * tier as f32)) as usize;
-                    let row = (base - dy) * w;
-                    pixels[row + x.saturating_sub(span)..row + (x + span + 1).min(w)].fill(shade);
-                }
-            }
-        }
-    }
-    if w > 100 && h > 100 {
-        // A small sailboat on the lake and three birds above the ridge.
-        let center = w * 42 / 100;
-        let sail = if dark { 2 } else { 7 };
-        let keel = h * 87 / 100;
-        for y in 0..14 {
-            let mast = (keel - y) * w + center;
-            pixels[mast] = sail;
-            if y > 1 {
-                pixels[mast + 1..mast + 1 + (13 - y) * 2 / 3].fill(sail);
-                pixels[mast - (13 - y) / 2..mast].fill(sail);
-                pixels[mast - 1] = 0;
-            }
-        }
-        for y in 0..3 {
-            let x = (keel + y) * w + center;
-            pixels[x - 10 + y..x + 11 - y].fill(sail);
-        }
-        for (x, y) in [(44, 35), (49, 33), (53, 37)] {
-            let middle = h * y / 100 * w + w * x / 100;
-            let shade = if dark { 1 } else { 6 };
-            for dx in 0usize..4 {
-                let origin = middle + (2 - dx.div_ceil(2)) * w;
-                pixels[origin + dx] = shade;
-                pixels[origin - dx] = shade;
-            }
-        }
-    }
-    for (index, gray) in tones.into_iter().enumerate() {
-        let path = canvas::Path::new(|p| {
-            for (y, row) in pixels.chunks_exact(w).enumerate() {
-                let mut x = 0;
-                while x < w {
-                    let start = x;
-                    let value = row[x];
-                    while x < w && row[x] == value {
-                        x += 1;
-                    }
-                    if value as usize == index {
-                        p.rectangle(
-                            Point::new(start as f32 * unit, y as f32 * unit),
-                            Size::new((x - start) as f32 * unit, unit),
-                        );
-                    }
-                }
-            }
-        });
-        frame.fill(&path, Color::from_rgb8(gray, gray, gray));
     }
 }
