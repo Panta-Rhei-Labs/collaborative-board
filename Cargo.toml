@@ -10,8 +10,8 @@ publish = false
 
 [workspace.dependencies]
 collaborative-board-domain = { path = "crates/domain" }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "macros"] }
+tokio = { version = "1", features = ["full"] }
 tower = { version = "0.5", features = ["util"] }
 
 [workspace.lints.rust]

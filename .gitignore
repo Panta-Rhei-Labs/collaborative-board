@@ -9,3 +9,4 @@
 *.key
 .DS_Store
 .idea/
+/data/

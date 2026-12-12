@@ -1,0 +1,211 @@
+//! Shared application boundary for HTTP and agent calls.
+mod identity;
+mod streams;
+
+use axum::{
+    Json, Router,
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::get,
+};
+pub use identity::{Actor, authenticate, authorize, bearer};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::time::Duration;
+
+pub type Db = sqlx::PgConnection;
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone)]
+pub struct App {
+    pub pool: PgPool,
+    admin: Option<[u8; 32]>,
+}
+
+#[derive(Debug)]
+pub struct Error {
+    pub status: StatusCode,
+    pub code: &'static str,
+}
+
+impl Error {
+    pub fn bad(code: &'static str) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            code,
+        }
+    }
+    pub fn conflict(code: &'static str) -> Self {
+        Self {
+            status: StatusCode::CONFLICT,
+            code,
+        }
+    }
+    pub fn unauthorized() -> Self {
+        Self {
+            status: StatusCode::UNAUTHORIZED,
+            code: "unauthenticated",
+        }
+    }
+    pub fn forbidden() -> Self {
+        Self {
+            status: StatusCode::FORBIDDEN,
+            code: "forbidden",
+        }
+    }
+    pub fn not_found() -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code: "not_found",
+        }
+    }
+    pub fn internal() -> Self {
+        Self {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            code: "internal_error",
+        }
+    }
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        (self.status, Json(json!({"error":self.code}))).into_response()
+    }
+}
+
+impl From<sqlx::Error> for Error {
+    fn from(err: sqlx::Error) -> Self {
+        match err {
+            sqlx::Error::RowNotFound => Self::not_found(),
+            sqlx::Error::Database(e) if e.is_unique_violation() => Self::conflict("already_exists"),
+            sqlx::Error::Database(e) if e.is_check_violation() || e.is_foreign_key_violation() => {
+                Self::bad("invalid_record")
+            }
+            sqlx::Error::Database(e) => {
+                eprintln!("Database error SQLSTATE {:?}", e.code());
+                Self::internal()
+            }
+            _ => {
+                eprintln!("Database request failed");
+                Self::internal()
+            }
+        }
+    }
+}
+
+pub fn required<'a>(args: &'a Value, key: &str, max: usize) -> Result<&'a str> {
+    args[key]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= max && !s.contains('\0'))
+        .ok_or(Error::bad("invalid_input"))
+}
+
+pub async fn pool(url: &str) -> std::result::Result<PgPool, sqlx::Error> {
+    PgPoolOptions::new().max_connections(12).acquire_timeout(Duration::from_secs(5))
+        .after_connect(|db,_| Box::pin(async move {
+            sqlx::query("SELECT set_config('search_path','board',false),set_config('statement_timeout','15s',false),set_config('lock_timeout','5s',false)").execute(db).await?;
+            Ok(())
+        })).connect(url).await
+}
+
+pub async fn migrate(pool: &PgPool) -> std::result::Result<(), sqlx::migrate::MigrateError> {
+    sqlx::query("CREATE SCHEMA IF NOT EXISTS board")
+        .execute(pool)
+        .await?;
+    sqlx::migrate!("../../supabase/migrations").run(pool).await
+}
+
+impl App {
+    pub fn new(pool: PgPool, admin: Option<String>) -> Result<Self> {
+        if admin
+            .as_ref()
+            .is_some_and(|s| s.len() < 32 || !s.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            return Err(Error::bad("invalid_admin_token"));
+        }
+        Ok(Self {
+            pool,
+            admin: admin.map(|s| Sha256::digest(s.as_bytes()).into()),
+        })
+    }
+}
+
+pub fn router(app: Option<App>) -> Router {
+    let health = Router::new().route("/healthz", get(|| async { "ok" }));
+    let Some(app) = app else { return health };
+    health
+        .merge(identity::routes().merge(streams::routes()).with_state(app))
+        .layer(axum::middleware::map_response(
+            |mut r: Response| async move {
+                r.headers_mut().insert(
+                    "cache-control",
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                r.headers_mut().insert(
+                    "x-content-type-options",
+                    axum::http::HeaderValue::from_static("nosniff"),
+                );
+                r
+            },
+        ))
+}
+
+/// Gate every transport at the same transaction boundary.
+pub async fn call(app: &App, token: &str, op: &str, args: Value) -> Result<Value> {
+    let mut tx = app.pool.begin().await?;
+    let actor = authenticate(&mut tx, token).await?;
+    let result = match op {
+        "list_channels" => identity::list(&mut tx, &actor).await?,
+        "list_principals" => identity::members(&mut tx, &actor).await?,
+        _ => {
+            let channel = required(&args, "channel_id", 64)?;
+            authorize(&mut tx, &actor, channel).await?;
+            match op {
+                "get_changes" => streams::page(&mut tx, channel, &args).await?,
+                "update_channel" => write(&mut tx, &actor, channel, op, &args).await?,
+                _ => return Err(Error::not_found()),
+            }
+        }
+    };
+    tx.commit().await?;
+    Ok(result)
+}
+
+async fn write(db: &mut Db, actor: &Actor, channel: &str, op: &str, args: &Value) -> Result<Value> {
+    let key = required(args, "idempotency_key", 160)?;
+    let digest = Sha256::digest(serde_json::to_vec(args).map_err(|_| Error::internal())?).to_vec();
+    // Serialize only writers in this project. A cursor can never pass an uncommitted write.
+    sqlx::query("SELECT id FROM channels WHERE id=$1 FOR UPDATE")
+        .bind(channel)
+        .fetch_one(&mut *db)
+        .await?;
+    let prior:Option<(Vec<u8>,Value)>=sqlx::query_as("SELECT r.digest,e.result FROM receipts r JOIN events e USING (channel_id,cursor) WHERE r.actor_id=$1 AND r.operation=$2 AND r.key=$3")
+        .bind(&actor.id).bind(op).bind(key).fetch_optional(&mut *db).await?;
+    if let Some((old, result)) = prior {
+        if old != digest {
+            return Err(Error::conflict("key_conflict"));
+        }
+        return Ok(result);
+    }
+    let result = streams::edit(db, actor, channel, args).await?;
+    let cursor: i64 =
+        sqlx::query_scalar("UPDATE channels SET cursor=cursor+1 WHERE id=$1 RETURNING cursor")
+            .bind(channel)
+            .fetch_one(&mut *db)
+            .await?;
+    sqlx::query(
+        "INSERT INTO events(channel_id,cursor,actor_id,operation,result) VALUES ($1,$2,$3,$4,$5)",
+    )
+    .bind(channel)
+    .bind(cursor)
+    .bind(&actor.id)
+    .bind(op)
+    .bind(&result)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("INSERT INTO receipts(actor_id,operation,key,channel_id,cursor,digest) VALUES ($1,$2,$3,$4,$5,$6)")
+        .bind(&actor.id).bind(op).bind(key).bind(channel).bind(cursor).bind(digest).execute(&mut *db).await?;
+    Ok(result)
+}

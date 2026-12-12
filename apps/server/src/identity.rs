@@ -1,0 +1,213 @@
+use crate::{App, Db, Error, Result, required};
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::HeaderMap,
+    routing::{delete, get, post},
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct Actor {
+    pub id: String,
+    pub workspace_id: String,
+    pub name: String,
+    pub role: String,
+    pub channel_id: Option<String>,
+}
+
+pub fn bearer(headers: &HeaderMap) -> Result<&str> {
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(' '))
+        .filter(|(k, v)| k.eq_ignore_ascii_case("bearer") && !v.is_empty())
+        .map(|(_, v)| v)
+        .ok_or_else(Error::unauthorized)
+}
+
+fn hash(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+pub async fn authenticate(db: &mut Db, token: &str) -> Result<Actor> {
+    sqlx::query_as("SELECT id,workspace_id,name,role,channel_id FROM principals WHERE token_hash=$1 AND NOT revoked FOR SHARE")
+        .bind(hash(token)).fetch_optional(db).await?.ok_or_else(Error::unauthorized)
+}
+
+pub async fn authorize(db: &mut Db, actor: &Actor, channel_id: &str) -> Result<()> {
+    if actor.channel_id.as_deref().is_some_and(|c| c != channel_id) {
+        return Err(Error::not_found());
+    }
+    sqlx::query("SELECT 1 FROM channels WHERE id=$1 AND workspace_id=$2")
+        .bind(channel_id)
+        .bind(&actor.workspace_id)
+        .fetch_one(db)
+        .await?;
+    Ok(())
+}
+
+fn owner(actor: &Actor) -> Result<()> {
+    if actor.role == "owner" {
+        Ok(())
+    } else {
+        Err(Error::forbidden())
+    }
+}
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/v1/workspaces", post(provision))
+        .route("/v1/channels", get(channels).post(create_channel))
+        .route("/v1/principals", get(principals).post(invite))
+        .route("/v1/principals/{id}", delete(revoke))
+}
+
+async fn issue(
+    db: &mut Db,
+    workspace: &str,
+    name: &str,
+    role: &str,
+    channel: Option<&str>,
+) -> Result<(String, String)> {
+    let id = Uuid::new_v4().to_string();
+    let secret = format!("cb_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    sqlx::query("INSERT INTO principals(id,workspace_id,name,role,channel_id,token_hash) VALUES ($1,$2,$3,$4,$5,$6)")
+        .bind(&id).bind(workspace).bind(name).bind(role).bind(channel).bind(hash(&secret)).execute(db).await?;
+    Ok((id, secret))
+}
+
+async fn provision(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(input): Json<Value>,
+) -> Result<Json<Value>> {
+    let expected = app.admin.ok_or_else(Error::forbidden)?;
+    let digest = Sha256::digest(bearer(&headers)?.as_bytes());
+    if !bool::from(expected.ct_eq(&digest)) {
+        return Err(Error::unauthorized());
+    }
+    let id = Uuid::new_v4().to_string();
+    let mut tx = app.pool.begin().await?;
+    sqlx::query("INSERT INTO workspaces(id,name) VALUES ($1,$2)")
+        .bind(&id)
+        .bind(required(&input, "name", 120)?)
+        .execute(&mut *tx)
+        .await?;
+    let (principal_id, token) =
+        issue(&mut tx, &id, required(&input, "owner", 100)?, "owner", None).await?;
+    tx.commit().await?;
+    Ok(Json(
+        json!({"id":id,"principal_id":principal_id,"token":token}),
+    ))
+}
+
+async fn invite(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(input): Json<Value>,
+) -> Result<Json<Value>> {
+    let mut tx = app.pool.begin().await?;
+    let actor = authenticate(&mut tx, bearer(&headers)?).await?;
+    owner(&actor)?;
+    let role = required(&input, "role", 10)?;
+    if !matches!(role, "member" | "agent") {
+        return Err(Error::bad("invalid_role"));
+    }
+    let channel = if input["channel_id"].is_null() {
+        None
+    } else {
+        Some(required(&input, "channel_id", 64)?)
+    };
+    if role == "agent" && channel.is_none() {
+        return Err(Error::bad("channel_required"));
+    }
+    if let Some(c) = channel {
+        authorize(&mut tx, &actor, c).await?
+    }
+    let (id, token) = issue(
+        &mut tx,
+        &actor.workspace_id,
+        required(&input, "name", 100)?,
+        role,
+        channel,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"id":id,"token":token})))
+}
+
+async fn revoke(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>> {
+    let mut db = app.pool.acquire().await?;
+    let actor = authenticate(&mut db, bearer(&headers)?).await?;
+    owner(&actor)?;
+    let r = sqlx::query(
+        "UPDATE principals SET revoked=true WHERE workspace_id=$1 AND id=$2 AND role<>'owner'",
+    )
+    .bind(actor.workspace_id)
+    .bind(&id)
+    .execute(&mut *db)
+    .await?;
+    if r.rows_affected() == 0 {
+        return Err(Error::not_found());
+    }
+    Ok(Json(json!({"id":id,"revoked":true})))
+}
+
+async fn principals(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>> {
+    Ok(Json(
+        crate::call(&app, bearer(&headers)?, "list_principals", json!({})).await?,
+    ))
+}
+
+pub async fn members(db: &mut Db, actor: &Actor) -> Result<Value> {
+    let items:Vec<Actor>=sqlx::query_as("SELECT id,workspace_id,name,role,channel_id FROM principals WHERE workspace_id=$1 AND NOT revoked AND ($2::text IS NULL OR channel_id IS NULL OR channel_id=$2) ORDER BY name,id")
+        .bind(&actor.workspace_id).bind(&actor.channel_id).fetch_all(db).await?;
+    Ok(json!({"items":items}))
+}
+
+async fn create_channel(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(input): Json<Value>,
+) -> Result<Json<Value>> {
+    let mut db = app.pool.acquire().await?;
+    let actor = authenticate(&mut db, bearer(&headers)?).await?;
+    owner(&actor)?;
+    let name = required(&input, "name", 120)?;
+    let context = input["context"].as_str().unwrap_or_default();
+    if context.len() > 16000 || context.contains('\0') {
+        return Err(Error::bad("invalid_context"));
+    }
+    let id = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO channels(id,workspace_id,name,context) VALUES ($1,$2,$3,$4)")
+        .bind(&id)
+        .bind(actor.workspace_id)
+        .bind(name)
+        .bind(context)
+        .execute(&mut *db)
+        .await?;
+    Ok(Json(
+        json!({"id":id,"name":name,"context":context,"cursor":0}),
+    ))
+}
+
+async fn channels(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>> {
+    Ok(Json(
+        crate::call(&app, bearer(&headers)?, "list_channels", json!({})).await?,
+    ))
+}
+
+pub async fn list(db: &mut Db, actor: &Actor) -> Result<Value> {
+    let items:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'context',context,'cursor',cursor) FROM channels WHERE workspace_id=$1 AND ($2::text IS NULL OR id=$2) ORDER BY name,id")
+        .bind(&actor.workspace_id).bind(&actor.channel_id).fetch_all(db).await?;
+    Ok(json!({"items":items,"actor":actor}))
+}

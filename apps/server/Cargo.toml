@@ -11,6 +11,14 @@ workspace = true
 [dependencies]
 axum.workspace = true
 tokio.workspace = true
+sqlx = {version = "0.8", default-features = false, features = ["postgres","json","migrate","macros","runtime-tokio-rustls"]}
+serde = {version = "1",features = ["derive"]}
+serde_json = "1"
+uuid = {version = "1",features = ["v4","serde"]}
+sha2 = "0.10"
+hex = "0.4"
+subtle = "2"
+async-stream = "0.3"
 
 [dev-dependencies]
 tower.workspace = true
