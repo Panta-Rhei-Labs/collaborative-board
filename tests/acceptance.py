@@ -184,6 +184,7 @@ class Identity(Board):
             )["error"],
             "key_conflict",
         )
+        self.a.api(self.path + "/changes?after=999", status=(410,))
         original = self.a.api(self.path + "/changes?after=0")
         self.assertEqual([change["result"] for change in original["items"]], [saved])
         mark = original["cursor"]
