@@ -1,0 +1,610 @@
+"""Run against a fresh disposable server with BOARD_URL and BOARD_ADMIN_TOKEN.
+
+    uv run --no-project tests/acceptance.py [--stage core|research|files|all]
+
+Creates synthetic workspaces. No hosted services, browser, local user configuration,
+database credentials or third-party Python packages are used.
+"""
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+import sys
+import threading
+import time
+import unittest
+import uuid
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
+
+
+@dataclass(frozen=True)
+class Client:
+    port: int
+    token: str = field(repr=False)
+
+    @classmethod
+    def bootstrap(cls) -> "Client":
+        # Never send credentials through an environment proxy or follow redirects.
+        url = urlsplit(os.environ.get("BOARD_URL", ""))
+        token = os.environ.get("BOARD_ADMIN_TOKEN", "")
+        if (
+            url.scheme != "http"
+            or url.hostname != "127.0.0.1"
+            or not url.port
+            or url.username is not None
+            or url.path not in ("", "/")
+            or url.query
+            or url.fragment
+            or not token
+        ):
+            raise SystemExit(
+                "Use BOARD_URL=http://127.0.0.1:<port> and a disposable BOARD_ADMIN_TOKEN"
+            )
+        return cls(url.port, token)
+
+    @contextmanager
+    def request(
+        self,
+        method: str,
+        path: str,
+        body: dict | bytes | None = None,
+        *,
+        status: tuple[int, ...] = (200, 201, 204),
+        headers: dict[str, str] | None = None,
+    ) -> Iterator[http.client.HTTPResponse]:
+        fields = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        if isinstance(body, dict):
+            body = json.dumps(body).encode()
+            fields["Content-Type"] = "application/json"
+        elif isinstance(body, bytes):
+            fields["Content-Type"] = "application/octet-stream"
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request(method, path, body, fields | (headers or {}))
+            with conn.getresponse() as response:
+                if response.status not in status:
+                    raise AssertionError(
+                        f"{method} {path} returned {response.status}, expected {status}"
+                    )
+                yield response
+        finally:
+            conn.close()
+
+    def api(
+        self,
+        path: str,
+        body: dict | None = None,
+        *,
+        method: str | None = None,
+        key: str | None = None,
+        status: tuple[int, ...] = (200, 201, 204),
+    ) -> dict:
+        method = method or ("GET" if body is None else "POST")
+        headers = (
+            {} if method == "GET" else {"Idempotency-Key": key or str(uuid.uuid4())}
+        )
+        with self.request(
+            method, "/v1" + path, body, headers=headers, status=status
+        ) as response:
+            data = response.read()
+            return json.loads(data) if data else {}
+
+    def provision(self, label: str) -> "Client":
+        workspace = self.api(
+            "/workspaces", {"name": f"{label}-{uuid.uuid4().hex[:8]}", "owner": "Owner"}
+        )
+        return Client(self.port, workspace["token"])
+
+    def agent(self, channel_id: str, name: str) -> tuple[str, "Client"]:
+        record = self.api(
+            "/principals", {"name": name, "role": "agent", "channel_id": channel_id}
+        )
+        return record["id"], Client(self.port, record["token"])
+
+
+def event(stream: http.client.HTTPResponse) -> dict | None:
+    """Read one JSON event, skipping SSE comments and keepalives. None means EOF."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        line = stream.readline()
+        if not line:
+            return None
+        if line.startswith(b"data:"):
+            return json.loads(line[5:])
+    raise AssertionError("Stream did not emit a change or terminate")
+
+
+PROJECT = {
+    "name": "continual-learning",
+    "context": "Does replay beat the 72% retention baseline?",
+}
+
+
+class Board(unittest.TestCase):
+    def setUp(self) -> None:
+        admin = Client.bootstrap()
+        self.owner = admin.provision("Lab")
+        self.other = admin.provision("Control")
+        self.channel = self.owner.api("/channels", PROJECT)["id"]
+        self.path = f"/channels/{self.channel}"
+        self.control = self.other.api(
+            "/channels", PROJECT | {"context": "Independent control"}
+        )["id"]
+        self.a_id, self.a = self.owner.agent(self.channel, "A")
+
+
+class Identity(Board):
+    def test_isolation(self) -> None:
+        """M1. Same-named projects do not confer access across workspaces or channels."""
+        Client(self.owner.port, "").api("/channels", status=(401,))
+        self.owner.api(
+            "/channels", {"name": "other-project", "context": "Scoped away from A"}
+        )
+        self.owner.api(
+            "/principals", {"name": "unscoped", "role": "agent"}, status=(400,)
+        )
+        visible = self.a.api("/channels")
+        self.assertEqual([row["id"] for row in visible["items"]], [self.channel])
+        self.assertEqual(visible["actor"]["id"], self.a_id)
+        self.assertEqual(visible["items"][0]["context"], PROJECT["context"])
+        self.a.api(
+            "/principals", {"name": "unauthorized", "role": "member"}, status=(403,)
+        )
+        self.other.api(self.path + "/changes?after=0", status=(404,))
+        with self.other.request("GET", "/v1" + self.path + "/events", status=(404,)):
+            pass
+        self.owner.api(f"/principals/{self.a_id}", method="DELETE")
+        self.a.api("/channels", status=(401,))
+
+    def test_cursor_and_revocation(self) -> None:
+        """M7. Reconnect after a gap and revoke a stream while the client is live."""
+        first = {"context": "Before the disconnect", "expected_cursor": 0}
+        self.a.api(self.path, first, method="PATCH", status=(403,))
+        saved = self.owner.api(self.path, first, method="PATCH", key="update")
+        self.assertEqual(
+            self.owner.api(self.path, first, method="PATCH", key="update"), saved
+        )
+        self.assertEqual(
+            self.owner.api(self.path, first, method="PATCH", status=(409,))["error"],
+            "stale_revision",
+        )
+        self.assertEqual(
+            self.owner.api(
+                self.path,
+                first | {"context": "Changed"},
+                method="PATCH",
+                key="update",
+                status=(409,),
+            )["error"],
+            "key_conflict",
+        )
+        self.a.api(self.path + "/changes?after=999", status=(410,))
+        original = self.a.api(self.path + "/changes?after=0")
+        self.assertEqual([change["result"] for change in original["items"]], [saved])
+        mark = original["cursor"]
+        missed = [
+            self.owner.api(
+                self.path,
+                {"context": label, "expected_cursor": mark + i},
+                method="PATCH",
+            )
+            for i, label in enumerate(("One", "Two"))
+        ]
+        replay = self.a.api(self.path + f"/changes?after={mark}")
+        self.assertEqual([e["result"] for e in replay["items"]], missed)
+        self.assertEqual(
+            self.a.api(self.path + f"/changes?after={replay['cursor']}")["items"], []
+        )
+        with self.a.request(
+            "GET", "/v1" + self.path + "/events", headers={"Last-Event-ID": str(mark)}
+        ) as stream:
+            self.assertEqual(stream.headers.get_content_type(), "text/event-stream")
+            self.assertEqual([event(stream) for _ in missed], replay["items"])
+            self.owner.api(f"/principals/{self.a_id}", method="DELETE")
+            self.owner.api(
+                self.path,
+                {
+                    "context": "Must not reach revoked session",
+                    "expected_cursor": replay["cursor"],
+                },
+                method="PATCH",
+            )
+            self.assertIsNone(event(stream))
+        self.a.api(self.path, first, method="PATCH", key="update", status=(401,))
+        self.a.api(self.path + f"/changes?after={mark}", status=(401,))
+
+
+class Research(Board):
+    def test_atomic_graph_and_edits(self) -> None:
+        """M4. Concurrent reverse links and revisions each yield one durable winner."""
+        ideas = self.path + "/ideas"
+        first, second = [
+            self.owner.api(ideas, {"title": title, "hypothesis": "Improves retention"})
+            for title in ("Random", "Selective")
+        ]
+        a, b = first["id"], second["id"]
+        self.other.api(f"/ideas/{a}", status=(404,))
+        self.other.api(self.path + "/search?q=Random", status=(404,))
+        self.other.api(self.path + "/messages", {"body": "Cross-scope"}, status=(404,))
+        self.assertEqual(
+            self.other.api(f"/channels/{self.control}/search?q=Random")["items"], []
+        )
+        before = self.owner.api(self.path + "/changes?after=0")["cursor"]
+        self.owner.api(
+            ideas,
+            {
+                "title": "Must roll back",
+                "hypothesis": "Invalid parent",
+                "links": [
+                    {"relation": "combines", "object_id": oid}
+                    for oid in (a, str(uuid.uuid4()))
+                ],
+            },
+            status=(404,),
+        )
+        self.assertEqual(len(self.owner.api(ideas)["items"]), 2)
+
+        start = threading.Barrier(2, timeout=10)
+
+        def link(pair: tuple[str, str]) -> dict:
+            subject, parent = pair
+            start.wait()
+            return self.owner.api(
+                f"/ideas/{subject}/links",
+                {
+                    "relation": "derived_from",
+                    "object_id": parent,
+                },
+                status=(200, 201, 422),
+            )
+
+        with ThreadPoolExecutor(2) as workers:
+            links = list(workers.map(link, [(a, b), (b, a)]))
+        self.assertCountEqual(
+            [item.get("error") for item in links], [None, "lineage_cycle"]
+        )
+        self.assertEqual(
+            sum(len(idea["links"]) for idea in self.owner.api(ideas)["items"]), 1
+        )
+
+        revision = self.owner.api(f"/ideas/{a}")["revision"]
+
+        def edit(status: str) -> dict:
+            start.wait()
+            return self.owner.api(
+                f"/ideas/{a}",
+                {
+                    "status": status,
+                    "expected_revision": revision,
+                },
+                method="PATCH",
+                status=(200, 409),
+            )
+
+        with ThreadPoolExecutor(2) as workers:
+            edits = list(workers.map(edit, ["in_progress", "rejected"]))
+        self.assertCountEqual(
+            [row.get("error") for row in edits], [None, "stale_revision"]
+        )
+        winner = next(row for row in edits if "error" not in row)
+        current = self.owner.api(f"/ideas/{a}")
+        self.assertEqual(current["revision"], revision + 1)
+        self.assertEqual(current["status"], winner["status"])
+        changes = self.owner.api(self.path + f"/changes?after={before}")
+        self.assertEqual(
+            [e["operation"] for e in changes["items"]], ["link_ideas", "update_idea"]
+        )
+
+
+def reserve(
+    client: Client, channel_path: str, filename: str, data: bytes, **scope: str
+) -> str:
+    metadata = {
+        "filename": filename,
+        "size": len(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        **scope,
+    }
+    return client.api(channel_path + "/artifacts", metadata)["id"]
+
+
+class Files(Board):
+    def test_shared_and_private_versions(self) -> None:
+        """M1/M3/M7. Broken uploads are invisible. Published bytes are immutable."""
+        data = b"baseline = 72\n"
+        file_id = reserve(self.owner, self.path, "baseline.toml", data)
+        path = f"/artifacts/{file_id}"
+        content = f"/v1{path}/content"
+        with self.owner.request("PUT", content, b"baseline = 99\n", status=(400,)):
+            pass
+        self.assertEqual(self.a.api(self.path + "/artifacts")["items"], [])
+        with self.a.request("GET", content, status=(404,)):
+            pass
+        with self.owner.request("PUT", content, data):
+            pass
+        with self.a.request("GET", content, status=(404,)):
+            pass
+        self.owner.api(path + "/finalize", {})
+        self.assertEqual(
+            [a["id"] for a in self.a.api(self.path + "/artifacts")["items"]], [file_id]
+        )
+        with self.owner.request("PUT", content, data, status=(409,)):
+            pass
+        with self.a.request("GET", content) as response:
+            self.assertEqual(response.read(), data)
+        self.other.api(path, status=(404,))
+        with self.other.request("GET", content, status=(404,)):
+            pass
+        self.owner.api(f"/principals/{self.a_id}", method="DELETE")
+        self.a.api(path, status=(401,))
+        with self.a.request("GET", content, status=(401,)):
+            pass
+
+
+class MCP:
+    """Streamable HTTP in stateless JSON mode with the negotiated protocol."""
+
+    def __init__(self, client: Client) -> None:
+        self.client = client
+        self.headers = {"Accept": "application/json, text/event-stream"}
+        result = self.rpc(
+            "initialize",
+            {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "acceptance", "version": "1.0"},
+            },
+        )
+        self.headers["MCP-Protocol-Version"] = result["protocolVersion"]
+        initialized = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+        with client.request(
+            "POST", "/mcp", initialized, headers=self.headers, status=(202,)
+        ):
+            pass
+
+    def rpc(self, method: str, params: dict) -> dict:
+        request_id = str(uuid.uuid4())
+        envelope = {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": method,
+            "params": params,
+        }
+        with self.client.request(
+            "POST", "/mcp", envelope, headers=self.headers
+        ) as response:
+            message = json.load(response)
+        if message.get("id") != request_id or "result" not in message:
+            raise AssertionError(
+                f"Invalid response to {method}: {message.get('error', {}).get('code')}"
+            )
+        return message["result"]
+
+    def tool(self, name: str, *, error: str | None = None, **args: object) -> dict:
+        result = self.rpc("tools/call", {"name": name, "arguments": args})
+        obj = result["structuredContent"]
+        if bool(result.get("isError")) != bool(error) or obj.get("error") != error:
+            raise AssertionError(
+                f"{name} returned error {obj.get('error')}, expected {error}"
+            )
+        return obj
+
+
+class Collaboration(Board):
+    def test_protocol_boundary(self) -> None:
+        """M1. MCP authenticates discovery, rejects foreign origins and scopes tools."""
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+        with Client(self.owner.port, "").request(
+            "POST", "/mcp", request, status=(401,)
+        ):
+            pass
+        agent = MCP(self.a)
+        with self.a.request(
+            "POST",
+            "/mcp",
+            request,
+            headers=agent.headers | {"Origin": "https://example.invalid"},
+            status=(403,),
+        ):
+            pass
+        catalog = {t["name"] for t in agent.rpc("tools/list", {})["tools"]}
+        self.assertTrue(
+            {
+                "create_idea",
+                "get_context",
+                "handoff",
+                "get_changes",
+                "record_experiment",
+            }
+            <= catalog
+        )
+        agent.tool("get_context", channel_id=self.control, error="not_found")
+        self.owner.api(f"/principals/{self.a_id}", method="DELETE")
+        with self.a.request(
+            "POST", "/mcp", request, headers=agent.headers, status=(401,)
+        ):
+            pass
+
+    def test_handoff(self) -> None:
+        """M2–M6. Two trials, immutable evidence, a disagreement and a fresh agent."""
+        _, b = self.owner.agent(self.channel, "B")
+        c_id, c = self.owner.agent(self.channel, "C")
+        agent = MCP(self.a)
+        context = agent.tool("get_context", channel_id=self.channel, max_tokens=4000)
+        self.assertIn(PROJECT["context"], json.dumps(context))
+        original = agent.tool(
+            "create_idea",
+            channel_id=self.channel,
+            title="Random replay",
+            hypothesis="Random replay improves retention.",
+            idempotency_key="idea-1",
+        )["id"]
+        reply = self.owner.api(
+            self.path + "/messages", {"idea_id": original, "body": "Run twice."}
+        )
+        self.assertEqual(reply["actor_id"], self.owner.api("/channels")["actor"]["id"])
+        trial = {
+            "summary": "Retention 75%",
+            "outcome": "completed",
+            "metrics": [{"name": "retention", "value": 75, "unit": "percent"}],
+            "source_revision": "fixture-v1",
+        }
+        first = agent.tool(
+            "record_experiment", idea_id=original, idempotency_key="trial-1", **trial
+        )
+        second = agent.tool(
+            "record_experiment", idea_id=original, idempotency_key="trial-2", **trial
+        )
+
+        # The caller loses the result after commit, then retries through REST.
+        experiments = f"/ideas/{original}/experiments"
+        self.assertEqual(self.a.api(experiments, trial, key="trial-2"), second)
+        conflict = self.a.api(
+            experiments, trial | {"summary": "Different"}, key="trial-2", status=(409,)
+        )
+        self.assertEqual(conflict["error"], "key_conflict")
+        self.assertNotEqual(first["id"], second["id"])
+        parent = agent.tool("get_idea", idea_id=original)
+        self.assertEqual([m["id"] for m in parent["messages"]], [reply["id"]])
+        self.assertCountEqual(
+            [e["id"] for e in parent["experiments"]], [first["id"], second["id"]]
+        )
+
+        data = b'{"retention":75}'
+        file_id = reserve(
+            self.a,
+            self.path,
+            "metrics.json",
+            data,
+            idea_id=original,
+            experiment_id=second["id"],
+        )
+        with self.a.request("PUT", f"/v1/artifacts/{file_id}/content", data):
+            pass
+        published = agent.tool(
+            "finalize_artifact", artifact_id=file_id, idempotency_key="publish-1"
+        )
+        self.assertEqual(
+            self.a.api(f"/artifacts/{file_id}/finalize", {}, key="publish-1"), published
+        )
+        events = self.owner.api(self.path + "/changes?after=0")["items"]
+        self.assertEqual(
+            [e["operation"] for e in events],
+            [
+                "create_idea",
+                "post_message",
+                "record_experiment",
+                "record_experiment",
+                "upload_artifact",
+                "finalize_artifact",
+            ],
+        )
+
+        reviewer = MCP(b)
+        files = reviewer.tool(
+            "list_artifacts", channel_id=self.channel, idea_id=original
+        )["items"]
+        self.assertEqual(
+            [(f["id"], f["experiment_id"]) for f in files], [(file_id, second["id"])]
+        )
+        child = reviewer.tool(
+            "create_idea",
+            channel_id=self.channel,
+            title="Selective replay",
+            hypothesis="High-loss samples help.",
+            links=[{"relation": "derived_from", "object_id": original}],
+            idempotency_key="idea-1",
+        )["id"]
+        finding = "Selective replay fell to 65%"
+        evidence = reviewer.tool(
+            "record_experiment",
+            idea_id=child,
+            summary=finding,
+            outcome="completed",
+            idempotency_key="trial-1",
+        )
+        reviewer.tool(
+            "link_ideas",
+            idea_id=child,
+            object_id=original,
+            relation="contradicts",
+            idempotency_key="link-1",
+        )
+        inspected = self.owner.api(f"/ideas/{child}")
+        self.assertCountEqual(
+            [(x["relation"], x["object_id"]) for x in inspected["links"]],
+            [("derived_from", original), ("contradicts", original)],
+        )
+        self.assertEqual(inspected["latest_result"], finding)
+        question = "Can mixing reduce forgetting?"
+        reviewer.tool(
+            "handoff",
+            idea_id=child,
+            recipient_id=c_id,
+            expected_revision=inspected["revision"],
+            question=question,
+            next_action="Try mixed sampling.",
+            source_ids=[evidence["id"], second["id"]],
+            idempotency_key="handoff-1",
+        )
+        self.assertEqual(self.owner.api(f"/ideas/{child}")["owner_id"], c_id)
+
+        # Only the channel ID and credential cross into the fresh client.
+        successor = MCP(c)
+        bounded = successor.tool(
+            "get_context", channel_id=self.channel, max_tokens=4000
+        )
+        serialized = json.dumps(
+            bounded, ensure_ascii=False, separators=(",", ":")
+        ).encode()
+        self.assertEqual(bounded["tokenizer"], "utf8_bytes")
+        self.assertLessEqual(len(serialized), 4000)
+        for reference in [
+            PROJECT["context"],
+            question,
+            finding,
+            evidence["id"],
+            second["id"],
+        ]:
+            self.assertIn(reference.encode(), serialized)
+        short = successor.tool("get_context", channel_id=self.channel, max_tokens=512)
+        self.assertGreater(short["omitted"], 0)
+        self.assertIsNotNone(short["next_offset"])
+        proposal = successor.tool(
+            "create_idea",
+            channel_id=self.channel,
+            title="Mixed replay",
+            hypothesis="Combine both samples.",
+            links=[{"relation": "derived_from", "object_id": child}],
+            idempotency_key="idea-1",
+        )
+        self.assertEqual(
+            self.owner.api(f"/ideas/{proposal['id']}")["links"][0]["object_id"], child
+        )
+
+
+if __name__ == "__main__":
+    stages = [
+        ("core", Identity),
+        ("research", Research),
+        ("files", Files),
+        ("all", Collaboration),
+    ]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--stage", default=stages[-1][0], choices=[name for name, _ in stages]
+    )
+    args = parser.parse_args()
+    Client.bootstrap()
+    suite = unittest.TestSuite()
+    for name, tests in stages:
+        suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(tests))
+        if name == args.stage:
+            break
+    sys.exit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())

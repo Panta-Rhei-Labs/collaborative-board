@@ -1,23 +1,52 @@
-use std::io;
-
-use axum::{Router, routing::get};
+use collaborative_board_server::{App, migrate, pool, router};
+use std::{env, io};
 use tokio::net::TcpListener;
 
-fn router() -> Router {
-    Router::new().route("/healthz", get(|| async { "ok" }))
-}
-
 #[tokio::main]
-async fn main() -> io::Result<()> {
-    let listener = TcpListener::bind("127.0.0.1:3000").await?;
+async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let migrate_only = match env::args().nth(1).as_deref() {
+        None => false,
+        Some("migrate") => true,
+        _ => return Err("usage: collaborative-board-server [migrate]".into()),
+    };
+    let app = match env::var("DATABASE_URL") {
+        Ok(url) => {
+            let pool = pool(&url).await.map_err(|_| "database connection failed")?;
+            if migrate_only || env::var("BOARD_MIGRATE").as_deref() == Ok("true") {
+                migrate(&pool).await?;
+                if migrate_only {
+                    return Ok(());
+                }
+            }
+            sqlx::query("SELECT id FROM channels LIMIT 0")
+                .execute(&pool)
+                .await
+                .map_err(|_| "run migrations and check database grants")?;
+            Some(
+                App::new(pool, env::var("BOARD_ADMIN_TOKEN").ok())
+                    .map_err(|e| io::Error::other(e.code))?,
+            )
+        }
+        Err(env::VarError::NotPresent) if !migrate_only => {
+            eprintln!("No DATABASE_URL set. Only health checks are enabled.");
+            None
+        }
+        _ => return Err("DATABASE_URL is required".into()),
+    };
+    let listener =
+        TcpListener::bind(env::var("BOARD_BIND").unwrap_or_else(|_| "127.0.0.1:3000".to_owned()))
+            .await?;
     eprintln!("Listening on http://{}", listener.local_addr()?);
-    axum::serve(listener, router())
-        .with_graceful_shutdown(async {
-            if let Err(error) = tokio::signal::ctrl_c().await {
-                eprintln!("Cannot listen for shutdown: {error}");
+    let shutdown_pool = app.as_ref().map(|app| app.pool.clone());
+    axum::serve(listener, router(app))
+        .with_graceful_shutdown(async move {
+            let _ = tokio::signal::ctrl_c().await;
+            if let Some(pool) = shutdown_pool {
+                pool.close().await;
             }
         })
-        .await
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -32,7 +61,7 @@ mod tests {
     #[tokio::test]
     async fn health_requires_no_credentials_or_database() {
         let request = Request::get("/healthz").body(Body::empty()).unwrap();
-        let response = router().oneshot(request).await.unwrap();
+        let response = router(None).oneshot(request).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(to_bytes(response.into_body(), 2).await.unwrap(), "ok");
     }
