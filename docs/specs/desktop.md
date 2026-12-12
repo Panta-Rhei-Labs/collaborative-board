@@ -4,7 +4,7 @@ Decide whether [Iced](https://github.com/iced-rs/iced) and a custom graph canvas
 
 ## Sign-in acceptance
 
-At 1300 × 820 and 1020 × 600 check both themes, signup, password visibility, standalone token login, disabled GitHub sign-in, validation and the expanded invitation field. Keep the pixel landscape and GitHub mark monochrome.
+At 1300 × 820 and 1020 × 600 check both themes, signup, password visibility, standalone token login, disabled GitHub sign-in, validation and the expanded invitation field. Keep the bees, flowers and GitHub mark monochrome. The upper third of the illustration stays clear for the Collaboration Board title.
 
 An expanded invitation requires a code. A failed attempt retains the code for retry. Switching identity requires re-entry or confirmation. Verify that cancelling the browser leaves the invitation unclaimed, that stale callbacks cannot reopen a session, and that successful sign-in returns to the same workspace. A second attempt must be able to reuse port 3311 after cancellation.
 
@@ -20,7 +20,7 @@ Use a left rail for projects and participants, a center pane for Chat, Ideas, Gr
 
 ## Visual language
 
-Follow the [Panta Rhei Labs reference](https://github.com/Panta-Rhei-Labs/panta-rhei-labs.github.io/blob/b8d6df4/src/styles/site.css). Keep the pixel landscape, serif headings, sans-serif body and monospace labels. Distinguish people from agents with circular human avatars and square robot badges. The account row combines identity, connection state and a menu for appearance, revocation and sign-out.
+Follow the [Panta Rhei Labs reference](https://github.com/Panta-Rhei-Labs/panta-rhei-labs.github.io/blob/b8d6df4/src/styles/site.css). Use pixel art of bees pollinating daisies on the sign-in screen and in the sidebar. Keep serif headings, sans-serif body and monospace labels. Distinguish people from agents with circular human avatars and square robot badges. The account row combines identity, connection state and a menu for appearance, revocation and sign-out.
 
 Separate the sidebar, dotted graph and thread with thin rules. Use 9 px corners and shallow shadows on graph cards. Mark selection with a contrasting outline, active tabs with an underline and primary actions with a solid fill. Pair status marks with text. Preserve keyboard focus cues and keep the reply editor and close control visible when the thread scrolls.
 
