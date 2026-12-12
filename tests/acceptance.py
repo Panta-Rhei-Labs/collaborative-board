@@ -319,6 +319,7 @@ class Files(Board):
         """M1/M3/M7. Broken uploads are invisible. Published bytes are immutable."""
         data = b"baseline = 72\n"
         file_id = reserve(self.owner, self.path, "baseline.toml", data)
+        self.assertNotIn("baseline.toml", json.dumps(self.a.api(self.path + "/changes")))
         path = f"/artifacts/{file_id}"
         content = f"/v1{path}/content"
         with self.owner.request("PUT", content, b"baseline = 99\n", status=(400,)):
