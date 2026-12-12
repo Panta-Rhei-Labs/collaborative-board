@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 axum.workspace = true
 tokio.workspace = true
+rmcp = { version = "3.13", default-features = false, features = ["server", "transport-streamable-http-server"] }
+schemars = "1"
 object_store = { version = "0.12", features = ["aws"] }
 collaborative-board-domain.workspace = true
 sqlx = {version = "0.8", default-features = false, features = ["postgres","json","migrate","macros","runtime-tokio-rustls"]}

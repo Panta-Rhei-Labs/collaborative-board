@@ -99,7 +99,7 @@ pub(super) static CATALOG: LazyLock<Vec<Operation>> = LazyLock::new(|| {
             channel_id: String, idea_id: Option<String>, offset: Option<u64>, limit: Option<u32>,
         }),
         operation!("get_idea", "Inspect one idea, its relationships, replies, experiments and handoffs.", {
-            idea_id: String,
+            idea_id: String, offset: Option<u64>, limit: Option<u32>,
         }),
         operation!("create_idea", "Open a thread. Each lineage link points to an existing parent idea.", {
             channel_id: String, title: String, hypothesis: String, links: Option<Vec<Link>>,
