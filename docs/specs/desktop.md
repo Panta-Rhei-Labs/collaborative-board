@@ -2,6 +2,12 @@
 
 Decide whether [Iced](https://github.com/iced-rs/iced) and a custom graph canvas can meet the desktop workload on Linux, macOS and Windows. The [native desktop](../../apps/desktop/src/main.rs) uses Iced and tiny-skia. The [graph](../../apps/desktop/src/graph.rs) caches its background and cards separately from selection, hover and author details.
 
+## Sign-in acceptance
+
+At 1300 × 820 and 1020 × 600 check both themes, signup, password visibility, standalone token login, disabled providers, validation and the expanded invitation field. Keep the grayscale pixel landscape and use the [standard Google mark](https://developers.google.com/identity/branding-guidelines) on its sign-in button.
+
+An expanded invitation requires a code. A failed attempt retains the code for retry. Switching identity requires re-entry or confirmation. Verify that cancelling the browser leaves the invitation unclaimed, that stale callbacks cannot reopen a session, and that successful sign-in returns to the same workspace. A second attempt must be able to reuse port 3311 after cancellation.
+
 ## Interaction
 
 Use a left rail for projects and participants, a center pane for Chat, Ideas, Graph and Files, and a collapsible right inspector. Keep the selected channel and idea stable across views. Keyboard users must be able to select an idea, open its thread and return without losing position.
