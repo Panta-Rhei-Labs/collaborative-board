@@ -23,7 +23,7 @@ Separate the sidebar, dotted graph and thread with thin rules. Use 9 px corners 
 | Light | #ffffff | #1b1b1b | #f2f2f2 | #f8f8f8 | #bfbfbf |
 | Dark | #222222 | #f2f2f2 | #181818 | #101010 | #606060 |
 
-Compare [light](../desktop.png) and [dark](../desktop-dark.png) at 1300 × 820 and repeat at the 1020 × 600 minimum. Open a fork with two children and a merge. Confirm that the selected title, result, owner and connectors stay legible. Type an unsent reply, open status, press Down and Escape, then verify the draft and selected idea. Repeat with the account menu and switch themes. Check for stale shadows after hovering, resizing and panning.
+Compare [light](../desktop.png) and [dark](../desktop-dark.png) at 1300 × 820 and repeat at the 1020 × 600 minimum. Open a fork with two children and a merge. Confirm that the selected title, result, owner and connectors stay legible. Type an unsent reply, open status, press Down and Escape, then verify the draft and selected idea. Repeat with the account menu and switch themes. Check for stale shadows after hovering, resizing and panning. With both Chat and the thread long enough to scroll, scroll to the last reply and back. Verify that the related idea titles, author names and messages remain fully painted in both themes.
 
 ## Measurement protocol
 
