@@ -1,0 +1,61 @@
+# Data integrity and access
+
+This is the planned persistence contract for the [MVP](mvp.md). The current graph is an in-memory reference. No database migrations have run.
+
+## Ownership
+
+| Record | Owner and constraints |
+|---|---|
+| Workspace | One personal or group boundary. Active membership determines visibility. |
+| Principal | Distinct human or external agent identity. Human sessions use Supabase Auth. Agents use individually revocable, scoped tokens stored as hashes. |
+| Channel | One project in one workspace. Name unique within that workspace. Owns shared context, decisions, messages and files. |
+| Idea | One channel, one thread identity, title, hypothesis, owner, status and revision. No separate graph-node record. |
+| Message | One channel, optional idea in that channel, author and timestamp. |
+| Experiment | One idea, author, source revision, configuration, outcome, result summary and metrics with explicit units. Failed trials remain readable. |
+| Link | Subject idea, relationship, object idea, author and supporting source IDs. Unique triple within the channel. |
+| Artifact version | Immutable object reference or external locator with provenance. Always belongs to a channel. May narrow to an idea or experiment. |
+| Handoff | Idea, sender, recipient, source IDs, next action, timestamp and revision. |
+| Event and receipt | Committed change and original command outcome, scoped to the authorized operation. |
+
+Use database constraints to enforce parent scope, including composite foreign keys across nested records. Use append-only evidence and explicit corrections. State changes use an expected revision. An idea can be proposed, in progress, validated, rejected or inconclusive. A run outcome never decides the idea's status automatically.
+
+## Authorization
+
+The human owner manages membership, agent grants and credentials. Human contributors can collaborate within allowed projects. An agent gets only assigned channels and explicit read, post, research or artifact permissions. Deny ungranted actions. Derive authorship from the token.
+
+Use a private application schema and a least-privileged runtime role distinct from the migration role. Keep application tables out of the public Data API. Apply [explicit grants and row policies](https://supabase.com/docs/guides/api/securing-your-api) to any exposed surface. Scope database identity to each transaction and test connection reuse between tenants.
+
+A revoked principal loses access to subsequent reads, writes, streams and new download links. Already issued bearer URLs can remain valid until expiry. Bound their lifetime and keep them out of logs. Clear account-specific caches on sign-out.
+
+## Graph direction
+
+In the API, `B derived_from A` has subject B and object A. Draw **A → B**. Lineage comprises `derived_from`, `inspired_by` and `combines`. The graph permits multiple parents. Render `contradicts`, `replicates` and `related_to` as optional overlays. Preserve their original assertions and exclude them from cycle detection.
+
+Reject self-links, missing endpoints and cross-channel edges. Before adding a lineage link, walk the object's ancestors. Reject the link if the subject is reachable. Serialize graph writes for the same channel before reading ancestry. In a race between opposite links, exactly one may commit. A rejected multi-parent creation leaves no partial thread or links.
+
+## Write ordering and retries
+
+1. Authenticate, resolve scope and authorize. For a channel mutation, lock its channel row inside a transaction before inspecting mutable state.
+2. Look up the unique receipt by workspace, principal, operation and idempotency key. Compare canonical input including target IDs. Return the prior outcome on an exact retry before checking expected revision.
+3. Validate revision, membership and relationships. Apply the change. Increment the channel event counter under the same lock.
+4. Persist one event and the receipt in that transaction. Commit before returning success or waking readers. Rollback leaves no partial write or visible event.
+
+Use the channel counter for ordering. An independently allocated sequence can become visible out of commit order. Keep receipts stable across reconnects. Store durable IDs in receipts and mint fresh short-lived capabilities only after authorization.
+
+## Artifacts
+
+Reserve an upload with filename, size in bytes, media type, SHA-256, target scope and author. Reject sizes above the configured limit. Use one private bucket and generated keys scoped by workspace, channel and version. Keep display names separate from keys.
+
+Upload to a staging key using a short-lived grant. Finalize by copying to a server-only immutable key and verifying the stored bytes against the expected size and digest before publishing metadata. A later write to staging must never change published bytes. Retries return the same version. Expire incomplete uploads and reconcile orphaned objects.
+
+External checkpoints can use a stable locator with optional digest and revision. Mark unverified references explicitly. The server stores the reference without fetching arbitrary URLs. Standard storage credentials remain server-side because [Supabase S3 access keys bypass row policies](https://supabase.com/docs/guides/storage/s3/authentication).
+
+## Required integration checks
+
+Use a disposable local database and private bucket. Exercise both adapters with identical fixtures.
+
+- Attempt cross-workspace reads, writes, search, cursor reuse and file grants. Exercise a reused database connection.
+- Race opposing edges and two edits against the same revision. Confirm one winner in each case.
+- Drop a response after commit, retry through the other adapter and compare event counts and IDs.
+- Interrupt an upload, submit an incorrect hash, overwrite staging after finalization and request an expired URL. Verify no unverified bytes become visible.
+- Restore a backup into a new instance and compare record counts, parent links and file digests.

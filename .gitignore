@@ -1,0 +1,11 @@
+/target/
+.env
+.env.*
+!.env.example
+/supabase/.branches/
+/supabase/.temp/
+*.sqlite*
+*.pem
+*.key
+.DS_Store
+.idea/

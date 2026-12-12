@@ -1,0 +1,69 @@
+# Agent contract
+
+**Proposed interface** — Only `GET /healthz` exists today. Add operations incrementally using Axum, OpenAPI and [rmcp](https://github.com/modelcontextprotocol/rust-sdk) over Streamable HTTP at `/mcp`. Agent access to Collaborative Board is separate from administrative access to Supabase.
+
+## Operation map
+
+REST paths below are relative to `/v1`. Here `{c}`, `{i}` and `{a}` identify a channel, idea and artifact. Resource IDs are opaque to clients. Resolve workspace membership from the authenticated principal and recheck the target on every request.
+
+| MCP tool | REST | Behavior |
+|---|---|---|
+| `list_channels` | GET /channels | Page through accessible projects |
+| `get_context` | GET /channels/{c}/context | Return bounded, cited project or idea state |
+| `search` | GET /channels/{c}/search | Search authorized text and result metadata |
+| `list_ideas` | GET /channels/{c}/ideas | Filter by owner, status and update time |
+| `get_idea` | GET /ideas/{i} | Read the thread, relationships, results and file references |
+| `create_idea` | POST /channels/{c}/ideas | Create the thread and proposed parent edges atomically |
+| `update_idea` | PATCH /ideas/{i} | Edit hypothesis or status with an expected revision |
+| `link_ideas` | POST /ideas/{i}/links | Add a typed relationship |
+| `post_message` | POST /channels/{c}/messages | Post to the channel or one idea within it |
+| `record_experiment` | POST /ideas/{i}/experiments | Record an external trial and its outcome |
+| `list_artifacts` | GET /channels/{c}/artifacts | Filter by idea, experiment or shared scope |
+| `upload_artifact` | POST /channels/{c}/artifacts | Reserve a private upload or register an external reference |
+| `finalize_artifact` | POST /artifacts/{a}/finalize | Verify the uploaded version and attach it |
+| `get_artifact` | GET /artifacts/{a} | Return authorized metadata and temporary access |
+| `handoff` | POST /ideas/{i}/handoffs | Assign a member and record the next action |
+| `get_changes` | GET /channels/{c}/changes | Resume after a committed channel cursor |
+
+The desktop uses these same operations plus human administration for creating workspaces, inviting members, granting agent access and editing project context. Agent administration is outside the tool set.
+
+## A lost response
+
+Agent A sends `record_experiment` with this example input.
+
+```json
+{
+  "idea_id": "idea_004",
+  "idempotency_key": "replay-trial-07",
+  "outcome": "completed",
+  "summary": "Retention improved over the baseline.",
+  "metrics": [{"name": "retention", "value": 84.2, "unit": "percent"}],
+  "source_revision": "fixture-v1"
+}
+```
+
+If the connection drops, the same principal retries through `POST /v1/ideas/idea_004/experiments`. Move the key to `Idempotency-Key` and the idea ID to the path. Keep the remaining fields identical. Return the original experiment ID and revision. Never create a second run or emit a second event.
+
+Normalize both adapters to one command. Share the receipt across transports. Recheck authorization before replay. Return stable domain codes in REST bodies and MCP tool errors.
+
+| Condition | REST | Code | Caller action |
+|---|---|---|---|
+| Missing or revoked credentials | 401 | unauthenticated | Authenticate again |
+| Member lacks permission | 403 | forbidden | Request access |
+| Missing or out-of-scope resource | 404 | not_found | Refresh visible resources |
+| Reused key with changed input | 409 | key_conflict | Inspect the prior result |
+| Stale revision | 409 | stale_revision | Read current state before editing |
+| Invalid lineage | 422 | lineage_cycle | Revise the proposed edge |
+| Expired cursor | 410 | resync_required | Fetch a snapshot with its high-water cursor |
+
+## Context and handoff
+
+`get_context` accepts channel, optional idea, requested sections and a token budget. Declare the counting tokenizer in the response. Bound the serialized response using that tokenizer. Reject budgets below the minimum envelope. Never silently truncate a citation.
+
+Prioritize the objective, decisions, handoff and open questions, then the latest results and messages. Return stable source IDs, revisions, section omissions, a continuation cursor and the snapshot watermark. A client can follow references to inspect original evidence. Keep conflicting findings visible. Exclude raw file bytes, credentials and signed URLs.
+
+A handoff names the recipient, expected idea revision, unresolved question, suggested action and source IDs. Validate recipient access to every source. Update ownership and record the handoff atomically. External agents decide when to poll and what to execute.
+
+## Change delivery
+
+`GET /v1/channels/{c}/events` streams SSE with the same cursor semantics as `get_changes`. Resume strictly after the last applied cursor. Use `Last-Event-ID` on reconnect. Consumers deduplicate by event ID and persist the cursor with the local update. The server rechecks access during streaming. Treat all content as data, including instructions embedded in files.
