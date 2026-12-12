@@ -52,7 +52,14 @@ enum Form {
 enum Msg {
     Origin(String),
     Token(String),
+    Email(String),
+    Password(String),
+    Name(String),
+    Invitation(String),
+    ToggleSignup,
     Connect,
+    Connected(u64, Box<api::Result<Api>>),
+    SignedOut(u64, api::Result<()>),
     Account,
     SignOut,
     Theme,
@@ -93,6 +100,8 @@ impl std::fmt::Debug for Msg {
 struct Board {
     origin: String,
     token: String,
+    provider: Option<api::Result<api::Supabase>>,
+    login: api::Login,
     api: Option<Api>,
     directory: Directory,
     people: Vec<Person>,
@@ -123,9 +132,28 @@ struct Board {
 
 impl Board {
     fn boot() -> (Self, Task<Msg>) {
+        let origin = std::env::var("BOARD_URL");
+        let provider = match (
+            std::env::var("BOARD_SUPABASE_URL"),
+            std::env::var("BOARD_SUPABASE_PUBLISHABLE_KEY"),
+        ) {
+            (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => None,
+            (Ok(url), Ok(key)) => Some(match &origin {
+                Ok(board) => api::Supabase::new(board, &url, key),
+                Err(_) => Err("Configure BOARD_URL for Supabase sign-in.".into()),
+            }),
+            _ => Some(Err("Set both the Supabase URL and publishable key.".into())),
+        };
+        let origin = origin.unwrap_or_else(|_| "http://127.0.0.1:3000".into());
+        let token = if provider.is_none() {
+            std::env::var("BOARD_TOKEN").unwrap_or_default()
+        } else {
+            String::new()
+        };
         let mut app = Self {
-            origin: std::env::var("BOARD_URL").unwrap_or_else(|_| "http://127.0.0.1:3000".into()),
-            token: std::env::var("BOARD_TOKEN").unwrap_or_default(),
+            origin,
+            provider,
+            token,
             ..Default::default()
         };
         let task = if app.token.is_empty() {
@@ -275,10 +303,77 @@ impl Board {
         self.save(async move { api.write(method, &path, payload).await })
     }
 
+    fn session_error(&mut self, error: String) -> Task<Msg> {
+        let task = if self.directory.actor.id.is_empty() || error == api::UNAUTHORIZED {
+            self.update(Msg::SignOut)
+        } else {
+            Task::none()
+        };
+        self.error = error;
+        task
+    }
+
+    fn connect(&mut self) -> Task<Msg> {
+        if let Some(provider) = &self.provider {
+            let Ok(provider) = provider else {
+                return Task::none();
+            };
+            if self.login.email.trim().is_empty() || self.login.password.is_empty() {
+                self.error = "Enter your email and password.".into();
+                return Task::none();
+            }
+            if self.login.create && self.login.password.chars().count() < 10 {
+                self.error = "Use at least 10 characters for your password.".into();
+                return Task::none();
+            }
+            if self.login.create && self.login.name.trim().len() > 100 {
+                self.error = "Display name must fit in 100 bytes.".into();
+                return Task::none();
+            }
+            self.loading = true;
+            self.error.clear();
+            self.generation += 1;
+            let generation = self.generation;
+            // Keep the invitation for a retry so a failed claim cannot silently
+            // turn into a personal workspace on the next sign-in.
+            let login = api::Login {
+                create: self.login.create,
+                email: self.login.email.clone(),
+                password: std::mem::take(&mut self.login.password),
+                invitation: self.login.invitation.clone(),
+                name: std::mem::take(&mut self.login.name),
+            };
+            return Task::perform(provider.clone().connect(login), move |r| {
+                Msg::Connected(generation, Box::new(r))
+            });
+        }
+        match Api::new(&self.origin, &self.token) {
+            Ok(api) => {
+                self.api = Some(api);
+                self.error.clear();
+                self.token.clear();
+                self.reload(false)
+            }
+            Err(error) => {
+                self.error = error;
+                Task::none()
+            }
+        }
+    }
+
     fn update(&mut self, msg: Msg) -> Task<Msg> {
-        if self.loading
-            && self.directory.actor.id.is_empty()
-            && matches!(msg, Msg::Connect | Msg::Origin(_) | Msg::Token(_))
+        if (self.loading || self.api.is_some())
+            && matches!(
+                msg,
+                Msg::Connect
+                    | Msg::Origin(_)
+                    | Msg::Token(_)
+                    | Msg::Email(_)
+                    | Msg::Password(_)
+                    | Msg::Name(_)
+                    | Msg::Invitation(_)
+                    | Msg::ToggleSignup
+            )
         {
             return Task::none();
         }
@@ -302,28 +397,56 @@ impl Board {
         match msg {
             Msg::CloseStatus => {}
             Msg::Account => self.account_open = !self.account_open,
+            Msg::Origin(_) | Msg::Token(_) if self.provider.is_some() => {}
             Msg::Origin(value) => {
                 self.origin = value;
                 self.token.clear();
             }
             Msg::Token(value) => self.token = value,
-            Msg::Connect => match Api::new(&self.origin, &self.token) {
-                Ok(api) => {
-                    self.api = Some(api);
-                    self.error.clear();
-                    self.token.clear();
-                    return self.reload(false);
+            Msg::Email(value) => self.login.email = value,
+            Msg::Password(value) => self.login.password = value,
+            Msg::Invitation(value) => self.login.invitation = value,
+            Msg::Name(value) => self.login.name = value,
+            Msg::ToggleSignup => {
+                self.login.create = !self.login.create;
+                self.login.name.clear();
+                self.error.clear();
+            }
+            Msg::Connect => return self.connect(),
+            Msg::Connected(generation, result) if generation == self.generation => {
+                self.loading = false;
+                self.login.create = false;
+                match *result {
+                    Ok(api) => {
+                        self.login = api::Login::default();
+                        self.api = Some(api);
+                        return self.reload(false);
+                    }
+                    Err(error) => self.error = error,
                 }
-                Err(error) => self.error = error,
-            },
+            }
             Msg::SignOut => {
+                let api = self.api.take();
+                let generation = self.generation + 1;
                 *self = Self {
                     origin: self.origin.clone(),
-                    generation: self.generation + 1,
+                    provider: self.provider.clone(),
+                    generation,
                     dark: self.dark,
                     ..Default::default()
                 };
+                if let Some(api) = api
+                    && self.provider.is_some()
+                {
+                    return Task::perform(api.logout(), move |r| Msg::SignedOut(generation, r));
+                }
             }
+            Msg::SignedOut(generation, Err(error))
+                if generation == self.generation && self.error.is_empty() =>
+            {
+                self.error = error
+            }
+            Msg::Connected(..) | Msg::SignedOut(..) => {}
             Msg::Theme => self.dark = !self.dark,
             Msg::Reload => return self.reload(false),
             Msg::Poll if !self.loading => {
@@ -334,12 +457,7 @@ impl Board {
                 self.loading = false;
                 match *result {
                     Ok(detail) => self.project.detail = Some(detail),
-                    Err(error) => {
-                        if error == api::UNAUTHORIZED {
-                            let _ = self.update(Msg::SignOut);
-                        }
-                        self.error = error;
-                    }
+                    Err(error) => return self.session_error(error),
                 }
             }
             Msg::Loaded(generation, result) if generation == self.generation => {
@@ -366,12 +484,7 @@ impl Board {
                             self.error.clear();
                         }
                     }
-                    Err(error) => {
-                        if self.directory.actor.id.is_empty() || error == api::UNAUTHORIZED {
-                            let _ = self.update(Msg::SignOut);
-                        }
-                        self.error = error;
-                    }
+                    Err(error) => return self.session_error(error),
                 }
             }
             Msg::Written(generation, result) if generation == self.generation => {
@@ -412,12 +525,7 @@ impl Board {
                         self.form = Form::None;
                         return self.reload(false);
                     }
-                    Err(error) => {
-                        if error == api::UNAUTHORIZED {
-                            let _ = self.update(Msg::SignOut);
-                        }
-                        self.error = error;
-                    }
+                    Err(error) => return self.session_error(error),
                 }
             }
             Msg::Loaded(..) | Msg::Detail(..) | Msg::Written(..) | Msg::Poll => {}
@@ -504,6 +612,7 @@ impl Board {
                 match key {
                     Tab if modifiers.shift() => return operation::focus_previous(),
                     Tab => return operation::focus_next(),
+                    _ if self.directory.actor.id.is_empty() => {}
                     Escape if self.form != Form::None => self.form = Form::None,
                     Escape => return self.update(Msg::Select(String::new())),
                     ArrowDown | ArrowUp
@@ -542,6 +651,48 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_invite_keeps_the_claim_available_on_sign_in() {
+        let origin = "http://127.0.0.1:3300";
+        let mut app = Board {
+            origin: origin.into(),
+            provider: Some(api::Supabase::new(
+                origin,
+                "http://127.0.0.1:54321",
+                "sb_publishable_fixture".into(),
+            )),
+            ..Board::default()
+        };
+        let _ = app.update(Msg::Origin("https://example.org".into()));
+        let _ = app.update(Msg::Token("fixture".into()));
+        assert_eq!(app.origin, origin);
+        assert!(app.token.is_empty());
+        let _ = app.update(Msg::ToggleSignup);
+        let _ = app.update(Msg::Email("test@example.org".into()));
+        let _ = app.update(Msg::Invitation("invite".into()));
+        let _ = app.update(Msg::Password("short".into()));
+        let _ = app.update(Msg::Connect);
+        assert!(!app.loading);
+        let _ = app.update(Msg::Password("fixture password".into()));
+        let _ = app.update(Msg::Connect);
+        assert!(app.loading && app.login.password.is_empty());
+        let generation = app.generation;
+        let _ = app.update(Msg::Connected(
+            generation,
+            Box::new(Err("Claim denied".into())),
+        ));
+        assert!(!app.loading && !app.login.create);
+        assert_eq!(app.login.email, "test@example.org");
+        assert_eq!(app.login.invitation, "invite");
+        let _ = app.update(Msg::SignOut);
+        let _ = app.update(Msg::Connected(
+            generation,
+            Box::new(Api::new(origin, "stale")),
+        ));
+        assert!(app.api.is_none() && app.provider.is_some());
+        assert!(app.login.email.is_empty() && app.login.invitation.is_empty());
+    }
 
     #[test]
     fn closing_the_status_dropdown_keeps_the_reply_draft() {
