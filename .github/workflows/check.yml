@@ -25,4 +25,4 @@ jobs:
       - run: cargo +stable build --workspace --locked
       - name: Exercise isolated PostgreSQL acceptance scenarios
         if: runner.os == 'Linux'
-        run: scripts/check-local.sh --stage files
+        run: scripts/check-local.sh --stage all

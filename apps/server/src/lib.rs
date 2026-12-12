@@ -1,6 +1,7 @@
 //! Shared application boundary for HTTP and agent calls.
 mod files;
 mod identity;
+mod mcp;
 mod ops;
 mod rest;
 mod streams;
@@ -146,8 +147,9 @@ pub fn router(app: Option<App>) -> Router {
                 .merge(streams::routes())
                 .merge(rest::routes())
                 .merge(files::routes())
-                .with_state(app),
+                .with_state(app.clone()),
         )
+        .merge(mcp::routes(app))
         .layer(axum::middleware::map_response(
             |mut r: Response| async move {
                 r.headers_mut().insert(
