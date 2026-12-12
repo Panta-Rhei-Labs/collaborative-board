@@ -42,10 +42,9 @@ impl Board {
         let Some(api) = self.api.clone() else {
             return Task::none();
         };
-        let Some(channel) = self.project.channel.as_ref() else {
+        if self.project.channel.is_none() {
             return Task::none();
-        };
-        let cursor = channel.cursor;
+        }
         self.clear_agent_token();
         self.tab = Tab::Agents;
         self.account_open = false;
@@ -74,10 +73,9 @@ impl Board {
                 let channel = self.channel.clone();
                 let id = id.clone();
                 self.agent_busy = true;
-                return Task::perform(
-                    async move { api.activity(&channel, cursor, &id).await },
-                    move |r| Msg::AgentData(epoch, r),
-                );
+                return Task::perform(async move { api.activity(&channel, &id).await }, move |r| {
+                    Msg::AgentData(epoch, r)
+                });
             }
             _ => {}
         }
@@ -157,6 +155,22 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dismissing_a_load_failure_preserves_the_new_token() {
+        let mut board = Board {
+            tab: Tab::Agents,
+            ..Board::default()
+        };
+        board.issued_agent("a".into(), &json!({"token":"synthetic"}));
+        board.error = api::OFFLINE.into();
+        let _ = board.update(Msg::DismissError);
+        assert!(board.error.is_empty());
+        assert_eq!(board.invite, "synthetic");
+        assert_eq!(board.invite_agent, "a");
+        let _ = board.update(Msg::Dismiss);
+        assert!(board.invite.is_empty());
+    }
 
     #[test]
     fn leaving_setup_discards_the_secret_and_ignores_a_late_check() {

@@ -122,7 +122,8 @@ impl Board {
             .align_y(Vertical::Center)
             .spacing(10)
             .padding([6, 16]);
-        if !self.invite.is_empty() && self.invite_agent.is_empty() {
+        let member_token = !self.invite.is_empty() && self.invite_agent.is_empty();
+        if member_token {
             notice = notice
                 .push(text("Token created. Copy before dismissing.").size(14))
                 .push(action("Copy token", Msg::CopyToken, true));
@@ -137,7 +138,11 @@ impl Board {
         }
         screen = screen.push(rule::horizontal(1)).push(notice.push(action(
             "Dismiss",
-            Msg::Dismiss,
+            if member_token {
+                Msg::Dismiss
+            } else {
+                Msg::DismissError
+            },
             false,
         )));
         screen.into()

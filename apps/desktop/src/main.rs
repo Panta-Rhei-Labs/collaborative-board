@@ -106,6 +106,7 @@ enum Msg {
     ToolOpen(String),
     ToolFilter(String),
     CopyToken,
+    DismissError,
     Dismiss,
     Keyboard(keyboard::Event),
 }
@@ -722,6 +723,7 @@ impl Board {
                 self.notice = "Token copied".into();
                 return iced::clipboard::write(self.invite.clone());
             }
+            Msg::DismissError => self.error.clear(),
             Msg::Dismiss => {
                 self.clear_agent_token();
                 self.notice.clear();

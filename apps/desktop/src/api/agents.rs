@@ -13,17 +13,20 @@ impl Api {
             .map_err(|_| "Tool catalog unavailable. Update the board server.".into())
     }
 
-    pub async fn activity(&self, channel: &str, cursor: i64, agent: &str) -> Result<Vec<Value>> {
+    pub async fn activity(&self, channel: &str, agent: &str) -> Result<Vec<Value>> {
+        // Sample the channel head on open. The next page can include later commits.
+        let directory: super::Directory = self.get("channels").await?;
+        let cursor = directory
+            .items
+            .iter()
+            .find(|item| item.id == channel)
+            .ok_or("Project no longer available.")?
+            .cursor;
         let after = cursor.saturating_sub(50).max(0);
         let page: super::Page<Value> = self
             .get(&format!("channels/{channel}/changes?after={after}"))
             .await?;
-        Ok(page
-            .items
-            .into_iter()
-            .rev()
-            .filter(|event| event["actor_id"] == agent)
-            .collect())
+        Ok(recent_writes(page.items, cursor, agent))
     }
 
     /// A read-only handshake proves token validity, discovery and project scope.
@@ -77,6 +80,19 @@ impl Api {
     }
 }
 
+fn recent_writes(items: Vec<Value>, head: i64, agent: &str) -> Vec<Value> {
+    items
+        .into_iter()
+        .rev()
+        .filter(|e| {
+            e["cursor"]
+                .as_i64()
+                .is_some_and(|c| c <= head && c > head.saturating_sub(50))
+                && e["actor_id"] == agent
+        })
+        .collect()
+}
+
 fn check_scope(data: &Value, agent: &str, project: &str) -> Result<()> {
     if data["actor"]["role"] == "agent"
         && data["actor"]["id"] == agent
@@ -93,6 +109,17 @@ fn check_scope(data: &Value, agent: &str, project: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn activity_uses_the_last_fifty_project_changes_at_open() {
+        let events = (1..=120)
+            .map(|i| json!({"actor_id":if i%2==0{"other"}else{"a"},"cursor":i}))
+            .collect();
+        let recent = recent_writes(events, 100, "a");
+        assert_eq!(recent.len(), 25);
+        assert_eq!(recent[0]["cursor"], 99);
+        assert_eq!(recent[24]["cursor"], 51);
+    }
+
     #[test]
     fn check_requires_one_expected_project_and_agent() {
         let mut data = json!({"actor":{"id":"a","role":"agent"},"items":[{"id":"p"}]});
