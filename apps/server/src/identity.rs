@@ -37,6 +37,12 @@ fn hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
+// Stored invitation hashes can never match a standalone bearer lookup, even
+// when a database is restarted without the Supabase configuration.
+fn invitation_hash(token: &str) -> String {
+    format!("invite:{}", hash(token))
+}
+
 /// Verify remote credentials before taking a connection, then hold the
 /// membership lock through the operation so revocation cannot race a write.
 pub async fn authenticate(
@@ -101,11 +107,17 @@ async fn issue(
     name: &str,
     role: &str,
     channel: Option<&str>,
+    supabase: bool,
 ) -> Result<(String, String)> {
     let id = Uuid::new_v4().to_string();
     let secret = format!("cb_{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let digest = if supabase && role == "member" {
+        invitation_hash(&secret)
+    } else {
+        hash(&secret)
+    };
     sqlx::query("INSERT INTO principals(id,workspace_id,name,role,channel_id,token_hash) VALUES ($1,$2,$3,$4,$5,$6)")
-        .bind(&id).bind(workspace).bind(name).bind(role).bind(channel).bind(hash(&secret)).execute(db).await?;
+        .bind(&id).bind(workspace).bind(name).bind(role).bind(channel).bind(digest).execute(db).await?;
     Ok((id, secret))
 }
 
@@ -129,8 +141,15 @@ async fn provision(
         .bind(required(&input, "name", 120)?)
         .execute(&mut *tx)
         .await?;
-    let (principal_id, token) =
-        issue(&mut tx, &id, required(&input, "owner", 100)?, "owner", None).await?;
+    let (principal_id, token) = issue(
+        &mut tx,
+        &id,
+        required(&input, "owner", 100)?,
+        "owner",
+        None,
+        false,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(
         json!({"id":id,"principal_id":principal_id,"token":token}),
@@ -165,6 +184,7 @@ async fn invite(
         required(&input, "name", 100)?,
         role,
         channel,
+        app.supabase.is_some(),
     )
     .await?;
     tx.commit().await?;
@@ -240,4 +260,16 @@ pub async fn list(db: &mut Db, actor: &Actor) -> Result<Value> {
     let items:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'context',context,'cursor',cursor) FROM channels WHERE workspace_id=$1 AND ($2::text IS NULL OR id=$2) ORDER BY name,id")
         .bind(&actor.workspace_id).bind(&actor.channel_id).fetch_all(db).await?;
     Ok(json!({"items":items,"actor":actor}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invitation_hashes_cannot_match_bearer_lookups() {
+        let invite = invitation_hash("cb_fixture");
+        assert_ne!(invite, hash("cb_fixture"));
+        assert!(invite.contains(':'));
+    }
 }

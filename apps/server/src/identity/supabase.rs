@@ -1,5 +1,5 @@
 //! Supabase verifies identity. Only the board grants access to a workspace.
-use super::{Actor, App, Db, Error, Result, bearer, hash};
+use super::{Actor, App, Db, Error, Result, bearer, invitation_hash};
 use axum::{
     Json,
     extract::{State, rejection::JsonRejection},
@@ -159,7 +159,7 @@ pub(super) async fn session(
              RETURNING id, workspace_id, name, role, channel_id",
         )
         .bind(uid)
-        .bind(hash(&token))
+        .bind(invitation_hash(&token))
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(Error::forbidden)?,
