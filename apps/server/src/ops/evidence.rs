@@ -88,7 +88,7 @@ fn sources(args: &Value) -> Result<Vec<&str>> {
         .iter()
         .map(|item| {
             item.as_str()
-                .filter(|id| (1..=64).contains(&id.len()))
+                .filter(|id| (1..=64).contains(&id.len()) && !id.contains('\0'))
                 .ok_or_else(|| Error::bad("invalid_sources"))
         })
         .collect()
@@ -192,7 +192,13 @@ mod tests {
 
     #[test]
     fn handoffs_require_specific_citations() {
-        for bad in [json!([]), json!([""]), json!([true]), json!(["id", null])] {
+        for bad in [
+            json!([]),
+            json!([""]),
+            json!([true]),
+            json!(["a\0b"]),
+            json!(["id", null]),
+        ] {
             assert!(sources(&json!({"source_ids":bad})).is_err());
         }
         assert_eq!(
