@@ -1,5 +1,7 @@
 //! Shared application boundary for HTTP and agent calls.
 mod identity;
+mod ops;
+mod rest;
 mod streams;
 
 use axum::{
@@ -136,7 +138,12 @@ pub fn router(app: Option<App>) -> Router {
     let health = Router::new().route("/healthz", get(|| async { "ok" }));
     let Some(app) = app else { return health };
     health
-        .merge(identity::routes().merge(streams::routes()).with_state(app))
+        .merge(
+            identity::routes()
+                .merge(streams::routes())
+                .merge(rest::routes())
+                .with_state(app),
+        )
         .layer(axum::middleware::map_response(
             |mut r: Response| async move {
                 r.headers_mut().insert(
@@ -160,11 +167,27 @@ pub async fn call(app: &App, token: &str, op: &str, args: Value) -> Result<Value
         "list_channels" => identity::list(&mut tx, &actor).await?,
         "list_principals" => identity::members(&mut tx, &actor).await?,
         _ => {
-            let channel = required(&args, "channel_id", 64)?;
+            let resolved: String;
+            let channel = match op {
+                "get_idea" | "update_idea" | "link_ideas" | "record_experiment" | "handoff" => {
+                    resolved = sqlx::query_scalar("SELECT channel_id FROM ideas WHERE id=$1")
+                        .bind(required(&args, "idea_id", 64)?)
+                        .fetch_one(&mut *tx)
+                        .await?;
+                    resolved.as_str()
+                }
+                _ => required(&args, "channel_id", 64)?,
+            };
             authorize(&mut tx, &actor, channel).await?;
             match op {
                 "get_changes" => streams::page(&mut tx, channel, &args).await?,
-                "update_channel" => write(&mut tx, &actor, channel, op, &args).await?,
+                "list_ideas" | "get_idea" | "list_messages" | "search" | "get_context" => {
+                    ops::run(app, &mut tx, &actor, channel, op, &args).await?
+                }
+                "update_channel" | "post_message" | "create_idea" | "update_idea"
+                | "link_ideas" | "record_experiment" | "handoff" => {
+                    write(app, &mut tx, &actor, channel, op, &args).await?
+                }
                 _ => return Err(Error::not_found()),
             }
         }
@@ -173,9 +196,19 @@ pub async fn call(app: &App, token: &str, op: &str, args: Value) -> Result<Value
     Ok(result)
 }
 
-async fn write(db: &mut Db, actor: &Actor, channel: &str, op: &str, args: &Value) -> Result<Value> {
+async fn write(
+    app: &App,
+    db: &mut Db,
+    actor: &Actor,
+    channel: &str,
+    op: &str,
+    args: &Value,
+) -> Result<Value> {
     let key = required(args, "idempotency_key", 160)?;
-    let digest = Sha256::digest(serde_json::to_vec(args).map_err(|_| Error::internal())?).to_vec();
+    let mut canonical = args.clone();
+    canonical.sort_all_objects();
+    let digest =
+        Sha256::digest(serde_json::to_vec(&canonical).map_err(|_| Error::internal())?).to_vec();
     // Serialize only writers in this project. A cursor can never pass an uncommitted write.
     sqlx::query("SELECT id FROM channels WHERE id=$1 FOR UPDATE")
         .bind(channel)
@@ -189,7 +222,10 @@ async fn write(db: &mut Db, actor: &Actor, channel: &str, op: &str, args: &Value
         }
         return Ok(result);
     }
-    let result = streams::edit(db, actor, channel, args).await?;
+    let result = match op {
+        "update_channel" => streams::edit(db, actor, channel, args).await?,
+        _ => ops::run(app, db, actor, channel, op, args).await?,
+    };
     let cursor: i64 =
         sqlx::query_scalar("UPDATE channels SET cursor=cursor+1 WHERE id=$1 RETURNING cursor")
             .bind(channel)
