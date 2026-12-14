@@ -78,14 +78,27 @@ def check_bindings(project, network):
             )
 
 
-def configure_test(directory, project):
+def available_test_port() -> int:
+    # Avoid Linux's default ephemeral range while Docker pulls the test images.
+    for port in range(25321, 25421, 10):
+        try:
+            for offset in (-1, 0, 1, 3):
+                with socket.socket() as probe:
+                    probe.bind(("127.0.0.1", port + offset))
+        except OSError:
+            continue
+        return port
+    raise SystemExit("No free loopback port group for disposable Supabase")
+
+
+def configure_test(directory, project, port):
     config = json.loads((ROOT / "supabase/config.jsonc").read_text())
     config["project_id"] = project
-    config["api"]["port"] = 55321
-    config["db"]["port"] = 55322
-    config["db"]["shadow_port"] = 55320
+    config["api"]["port"] = port
+    config["db"]["port"] = port + 1
+    config["db"]["shadow_port"] = port - 1
     config["studio"]["enabled"] = False
-    config["local_smtp"]["port"] = 55324
+    config["local_smtp"]["port"] = port + 3
     folder = directory / "supabase"
     folder.mkdir()
     (folder / "config.jsonc").write_text(json.dumps(config))
@@ -105,8 +118,9 @@ def stack(test):
         project = (
             "board-test-" + secrets.token_hex(8) if test else "collaborative-board"
         )
+        port = available_test_port() if test else 54321
         if test:
-            configure_test(directory, project)
+            configure_test(directory, project, port)
         elif (
             json.loads((ROOT / "supabase/config.jsonc").read_text())["project_id"]
             != project
@@ -138,7 +152,6 @@ def stack(test):
             )
             check_bindings(project, network)
             status = json.loads(output(*cli, "status", "-o", "json"))
-            port = 55321 if test else 54321
             origin = f"http://127.0.0.1:{port}"
             if (
                 status["API_URL"] != origin
