@@ -1,5 +1,19 @@
 # Desktop client
 
+## Install a release
+
+Choose the archive matching your operating system and CPU from [GitHub Releases](https://github.com/Panta-Rhei-Labs/collaborative-board/releases). Download `SHA256SUMS` and compare the archive digest before opening it. These preview builds are unsigned. A checksum detects a damaged download but does not verify the publisher. Follow your device's security policy if it blocks unsigned apps.
+
+| Platform | Verify and install |
+|---|---|
+| Linux x86-64 | Run `sha256sum collaboration-board-linux-x86_64.tar.gz`, then `tar -xzf collaboration-board-linux-x86_64.tar.gz`. Run `./collaboration-board` or copy it to `~/.local/bin/`. |
+| macOS Apple silicon | Run `shasum -a 256 collaboration-board-macos-arm64.zip`. Extract the archive and drag **Collaboration Board.app** into Applications. |
+| Windows x86-64 | Run `Get-FileHash .\collaboration-board-windows-x86_64.zip` in PowerShell. Extract the ZIP and open **Collaboration Board.exe**. |
+
+Release builds open the hosted sign-in screen. If you're joining a team, enter the invitation **before your first sign-in**. Setting any of `BOARD_URL`, `BOARD_TOKEN`, `BOARD_SUPABASE_URL` or `BOARD_SUPABASE_PUBLISHABLE_KEY` replaces the entire hosted profile. Clear all four to restore it.
+
+## Build from source
+
 Run the Iced client against a provisioned Collaboration Board server. The server needs the research and artifact routes enabled. The health-only process cannot serve a workspace.
 
 ```sh
@@ -54,6 +68,8 @@ Outside a text field, use the up and down arrows to cycle through ideas. Escape 
 
 ## Refresh and history
 
-The client checks channel cursors every four seconds. It reloads the current project when the cursor changes. **Refresh** requests a new snapshot immediately. During a connection failure, the last snapshot stays visible until reconnection or sign-out. A revoked session returns to sign-in.
+The desktop checks for updates on a four-second timer. Only one background request can be in flight. On an unchanged board the server holds it for up to 20 seconds and returns an empty response. A local project or membership change wakes the request early. The desktop updates the directory and reloads the active project when its cursor changes. Older servers use separate channel and people requests every four seconds.
+
+**Refresh** cancels a pending wait and requests a new snapshot immediately. During a connection failure, the last snapshot stays visible until reconnection or sign-out. A revoked session returns to sign-in.
 
 Channel chat pages contain up to 100 posts. The graph loads up to 1,000 recent ideas. Project and idea views each load their 100 most recent files independently. The inspector shows recent messages, handoffs and trials. Use the paginated API for earlier evidence. The [desktop performance trial](specs/desktop.md) remains a separate release check.

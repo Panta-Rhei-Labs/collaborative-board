@@ -27,11 +27,14 @@ use crate::{App, Error};
 use catalog::{CATALOG, find};
 
 pub fn routes(app: App) -> Router {
-    let config = StreamableHttpServerConfig::default()
+    let mut config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .with_max_request_body_bytes(1024 * 1024)
         .enforce_origin_validation();
+    if let Ok(host) = std::env::var("RAILWAY_PUBLIC_DOMAIN") {
+        config.allowed_hosts.push(host);
+    }
     let board = Board(app.clone());
     let service: StreamableHttpService<Board, LocalSessionManager> =
         StreamableHttpService::new(move || Ok(board.clone()), Default::default(), config);

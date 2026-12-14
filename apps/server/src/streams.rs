@@ -1,22 +1,121 @@
-use crate::{Actor, App, Db, Error, Result, bearer, call, required};
+use crate::{
+    Actor, App, Db, Error, Result, authenticate, bearer, call, dispatch, identity, required,
+};
 use axum::{
     Json, Router,
     extract::{Path, Query, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode, header},
     response::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
     },
     routing::{get, patch},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{convert::Infallible, time::Duration};
+use tokio::{
+    sync::broadcast,
+    time::{Instant, timeout_at},
+};
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .route("/v1/directory", get(directory))
         .route("/v1/channels/{channel_id}/events", get(events))
         .route("/v1/channels/{channel_id}/changes", get(changes))
         .route("/v1/channels/{channel_id}", patch(update))
+}
+
+// A notification only prompts a fresh authorized read. PostgreSQL owns the state.
+#[derive(Clone)]
+pub(crate) struct Change {
+    workspace: String,
+    channel: Option<String>,
+}
+
+impl Change {
+    fn matches(&self, workspace: &str, channel: Option<&str>) -> bool {
+        self.workspace == workspace
+            && (channel.is_none() || self.channel.is_none() || self.channel.as_deref() == channel)
+    }
+}
+
+impl App {
+    pub(crate) fn notify(&self, workspace: &str, channel: Option<String>) {
+        let _ = self.changes.send(Change {
+            workspace: workspace.to_owned(),
+            channel,
+        });
+    }
+}
+
+pub(super) const MAX_WAIT: u64 = 20;
+
+async fn wait_for_change(
+    receiver: &mut broadcast::Receiver<Change>,
+    workspace: &str,
+    channel: Option<&str>,
+    deadline: Instant,
+) -> bool {
+    while Instant::now() < deadline {
+        match timeout_at(deadline, receiver.recv()).await {
+            Err(_) => return false,
+            // A slow consumer may have missed a relevant commit.
+            Ok(Err(_)) => return true,
+            Ok(Ok(change)) if change.matches(workspace, channel) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+#[derive(Deserialize)]
+struct Poll {
+    #[serde(default)]
+    wait: u64,
+}
+
+async fn directory(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(poll): Query<Poll>,
+) -> Result<Response> {
+    if poll.wait > MAX_WAIT {
+        return Err(Error::bad("invalid_wait"));
+    }
+    let token = bearer(&headers)?;
+    let previous = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok());
+    let deadline = Instant::now() + Duration::from_secs(poll.wait);
+    loop {
+        // Subscribe before reading, and release all locks before waiting.
+        let mut changes = app.changes.subscribe();
+        let (mut tx, actor) = authenticate(&app, token).await?;
+        let (tag, body) = identity::directory(&mut tx, &actor, previous).await?;
+        tx.commit().await?;
+        if let Some(body) = body {
+            return Ok((
+                [
+                    (header::ETAG, tag.as_str()),
+                    (header::CONTENT_TYPE, "application/json"),
+                ],
+                body,
+            )
+                .into_response());
+        }
+        if !wait_for_change(
+            &mut changes,
+            &actor.workspace_id,
+            actor.channel_id.as_deref(),
+            deadline,
+        )
+        .await
+        {
+            return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, tag)]).into_response());
+        }
+    }
 }
 
 pub async fn edit(db: &mut Db, actor: &Actor, channel_id: &str, args: &Value) -> Result<Value> {
@@ -119,19 +218,59 @@ async fn events(
         args["after"] = json!(cursor.to_str().map_err(|_| Error::bad("invalid_cursor"))?);
     }
     args["_stream"] = json!(true);
-    let mut batch = call(&app, &token, "get_changes", args.clone()).await?;
+    let mut changes = app.changes.subscribe();
+    let (mut batch, actor) = dispatch(&app, &token, "get_changes", args.clone()).await?;
     let stream = async_stream::stream! {
-        while let Some(items)=batch["items"].as_array() {
+        while let Some(items) = batch["items"].as_array() {
             for item in items {
-                yield Ok::<_,Infallible>(Event::default().id(item["cursor"].to_string()).data(item.to_string()));
+                yield Ok::<_, Infallible>(
+                    Event::default().id(item["cursor"].to_string()).data(item.to_string())
+                );
             }
-            if items.is_empty() {tokio::time::sleep(Duration::from_millis(800)).await;}
-            args["after"]=batch["cursor"].take();
-            let Ok(next)=call(&app,&token,"get_changes",args.clone()).await else {break};
-            batch=next;
+            if items.is_empty() {
+                let deadline = Instant::now() + Duration::from_secs(MAX_WAIT);
+                wait_for_change(&mut changes, &actor.workspace_id, Some(&id), deadline).await;
+            }
+            changes = app.changes.subscribe();
+            args["after"] = batch["cursor"].take();
+            let Ok(next) = call(&app, &token, "get_changes", args.clone()).await else { break };
+            batch = next;
         }
     };
     Ok(Sse::new(stream)
         .keep_alive(KeepAlive::default())
         .into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn waits_filter_unrelated_commits_and_recover_after_lag() {
+        let (sender, mut receiver) = broadcast::channel(4);
+        let send = |workspace: &str, channel: Option<&str>| {
+            assert!(
+                sender
+                    .send(Change {
+                        workspace: workspace.into(),
+                        channel: channel.map(str::to_owned),
+                    })
+                    .is_ok()
+            );
+        };
+        let deadline = Instant::now() + Duration::from_secs(2);
+        send("control", None);
+        send("lab", Some("other"));
+        send("lab", Some("project"));
+        assert!(wait_for_change(&mut receiver, "lab", Some("project"), deadline).await);
+        assert!(receiver.is_empty());
+        send("lab", None);
+        assert!(wait_for_change(&mut receiver, "lab", Some("project"), deadline).await);
+        send("lab", Some("project"));
+        for _ in 0..4 {
+            send("control", None);
+        }
+        assert!(wait_for_change(&mut receiver, "lab", None, deadline).await);
+    }
 }

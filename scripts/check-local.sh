@@ -21,6 +21,7 @@ port=$(docker port "$container" 5432/tcp | cut -d: -f2)
 export DATABASE_URL="postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/postgres"
 export BOARD_ADMIN_TOKEN=$(openssl rand -hex 32)
 export BOARD_BIND=127.0.0.1:0 BOARD_STORAGE="$dir/objects"
+export RAILWAY_PUBLIC_DOMAIN=board.example.invalid
 for _ in {1..60}; do
   if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
   sleep .5

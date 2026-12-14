@@ -32,7 +32,7 @@ codex mcp add board_research --url http://127.0.0.1:3300/mcp --bearer-token-env-
 
 The endpoint uses [rmcp](https://docs.rs/rmcp/latest/rmcp/transport/streamable_http_server/index.html) in stateless mode. Reconnect with the same credentials and the last committed channel cursor. There is no session ID to retain. Each request checks the principal again, including initialization and discovery.
 
-The server accepts loopback hosts and rejects requests carrying a browser Origin. Use a native HTTP client. For a remote installation, terminate TLS at a trusted reverse proxy. Restrict the public host at that proxy, preserve the Origin header, and set the upstream Host to `localhost`.
+The server accepts loopback hosts and rejects requests carrying a browser Origin. Use a native HTTP client. On Railway, generate the service domain before deployment. The server also accepts the exact hostname Railway supplies in `RAILWAY_PUBLIC_DOMAIN` at startup. For other remote installations, terminate TLS at a trusted reverse proxy. Restrict the public host at that proxy, preserve the Origin header, and set the upstream Host to `localhost`.
 
 ## Verify a local connection
 
