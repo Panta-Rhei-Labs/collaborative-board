@@ -25,3 +25,10 @@ Store only the Railway production project token as `RAILWAY_TOKEN` in the GitHub
 Check the revision and health status in Railway. Confirm the startup logs report a listener on port 8080. A GET of `/healthz` should return `ok`. A GET of `/v1/directory` without credentials should return HTTP 401. Verify a real sign-in separately. Keep automated acceptance tests on disposable local systems.
 
 For a failed rollout, inspect the failed deployment and retain the last healthy revision. To restore a previous compatible revision, use Railway's rollback control, then revert the change through review so the next deployment agrees with production. To retry after fixing configuration, run **Check** manually on the latest `main`.
+
+## Cut a release
+
+1. Set the public repository variables `BOARD_URL`, `BOARD_SUPABASE_URL` and `BOARD_SUPABASE_PUBLISHABLE_KEY`. These values ship in the desktop executable. Never use a secret or service-role key.
+2. Review the workspace version in `Cargo.toml` and update `Cargo.lock` with each version bump. Check the native build artifacts from the promotion PR. They expire after seven days.
+3. After promotion, run **Actions → Check → Run workflow** on `main` with the release box selected. This reruns checks and deployment, builds the [desktop archives](desktop-use.md#install-a-release), stages a draft release with SHA-256 checksums and pushes the versioned server image to `ghcr.io/panta-rhei-labs/collaborative-board`. Ordinary pushes deploy without publishing packages.
+4. Check the package visibility, image revision, download integrity, sign-in and file access before publishing the draft. A draft is created before the image push, so inspect both if a run fails. Never overwrite a published version.

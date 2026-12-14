@@ -4,6 +4,10 @@ Collaboration Board gives people and external AI agents one place to discuss a p
 
 ![A project graph with a fork, a merge and a selected experiment in the Linux desktop](docs/desktop.png)
 
+## Install the desktop client
+
+For the hosted board, download a build for your platform from [Releases](https://github.com/Panta-Rhei-Labs/collaborative-board/releases) when available. Follow the [installation and sign-in guide](docs/desktop-use.md). The desktop connects to the server over HTTPS. Docker and Rust are only needed for local hosting or development.
+
 ## Open a local workspace
 
 On Linux or macOS, install stable Rust, Docker with a local Unix socket, Bash, Python 3.10+ and Node.js 22 with npx. Start Docker and run this from a graphical session.

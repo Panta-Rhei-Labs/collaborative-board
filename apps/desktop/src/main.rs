@@ -170,12 +170,40 @@ struct Board {
     reply: String,
 }
 
+// Never mix a self-hosted URL or token with the release's sign-in provider.
+fn use_bundled_settings(is_set: impl Fn(&str) -> bool) -> bool {
+    ![
+        "BOARD_URL",
+        "BOARD_TOKEN",
+        "BOARD_SUPABASE_URL",
+        "BOARD_SUPABASE_PUBLISHABLE_KEY",
+    ]
+    .into_iter()
+    .any(is_set)
+}
+
 impl Board {
     fn boot() -> (Self, Task<Msg>) {
-        let origin = std::env::var("BOARD_URL");
+        let bundled = use_bundled_settings(|name| std::env::var_os(name).is_some());
+        let setting = |name: &str, default: Option<&str>| {
+            if bundled {
+                default
+                    .map(String::from)
+                    .ok_or(std::env::VarError::NotPresent)
+            } else {
+                std::env::var(name)
+            }
+        };
+        let origin = setting("BOARD_URL", option_env!("BOARD_RELEASE_URL"));
         let provider = match (
-            std::env::var("BOARD_SUPABASE_URL"),
-            std::env::var("BOARD_SUPABASE_PUBLISHABLE_KEY"),
+            setting(
+                "BOARD_SUPABASE_URL",
+                option_env!("BOARD_RELEASE_SUPABASE_URL"),
+            ),
+            setting(
+                "BOARD_SUPABASE_PUBLISHABLE_KEY",
+                option_env!("BOARD_RELEASE_PUBLISHABLE_KEY"),
+            ),
         ) {
             (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => None,
             (Ok(url), Ok(key)) => Some(match &origin {
@@ -812,6 +840,19 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_overrides_replace_the_entire_hosted_profile() {
+        assert!(use_bundled_settings(|_| false));
+        for name in [
+            "BOARD_URL",
+            "BOARD_TOKEN",
+            "BOARD_SUPABASE_URL",
+            "BOARD_SUPABASE_PUBLISHABLE_KEY",
+        ] {
+            assert!(!use_bundled_settings(|key| key == name));
+        }
+    }
 
     #[test]
     fn failed_invite_keeps_the_claim_available_on_sign_in() {

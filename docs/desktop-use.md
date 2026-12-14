@@ -1,5 +1,19 @@
 # Desktop client
 
+## Install a release
+
+Choose the archive matching your operating system and CPU from [GitHub Releases](https://github.com/Panta-Rhei-Labs/collaborative-board/releases). Download `SHA256SUMS` and compare the archive digest before opening it. These preview builds are unsigned. A checksum detects a damaged download but does not verify the publisher. Follow your device's security policy if it blocks unsigned apps.
+
+| Platform | Verify and install |
+|---|---|
+| Linux x86-64 | Run `sha256sum collaboration-board-linux-x86_64.tar.gz`, then `tar -xzf collaboration-board-linux-x86_64.tar.gz`. Run `./collaboration-board` or copy it to `~/.local/bin/`. |
+| macOS Apple silicon | Run `shasum -a 256 collaboration-board-macos-arm64.zip`. Extract the archive and drag **Collaboration Board.app** into Applications. |
+| Windows x86-64 | Run `Get-FileHash .\collaboration-board-windows-x86_64.zip` in PowerShell. Extract the ZIP and open **Collaboration Board.exe**. |
+
+Release builds open the hosted sign-in screen. If you're joining a team, enter the invitation **before your first sign-in**. Setting any of `BOARD_URL`, `BOARD_TOKEN`, `BOARD_SUPABASE_URL` or `BOARD_SUPABASE_PUBLISHABLE_KEY` replaces the entire hosted profile. Clear all four to restore it.
+
+## Build from source
+
 Run the Iced client against a provisioned Collaboration Board server. The server needs the research and artifact routes enabled. The health-only process cannot serve a workspace.
 
 ```sh

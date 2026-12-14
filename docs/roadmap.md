@@ -11,7 +11,7 @@ The first self-hosted MVP runs on Linux. The [acceptance scenario](specs/mvp.md)
 | 3. Agent collaboration | MCP setup and tool explorer, separate server launcher, bounded context, search, retries and source-linked handoffs | Measure deeper pagination and high write contention |
 | 4. Research | Acyclic lineage, evidence overlays, trials and inspector | Expand graph navigation beyond 1,000 recent ideas |
 | 5. Artifacts | Private local and S3 backends, verified files and external references | Automated expiry cleanup and hosted provider qualification |
-| 6. Distribution | Local launcher, Compose, database and object recovery | Signed packages and interactive Windows and macOS acceptance |
+| 6. Distribution | Local launcher, Compose, database and object recovery, [deployment and release workflow](production.md) | Hosted rollout, signed packages and interactive Windows and macOS acceptance |
 
 ## Release evidence
 
