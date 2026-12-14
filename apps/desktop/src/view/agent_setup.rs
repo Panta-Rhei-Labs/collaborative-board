@@ -128,6 +128,9 @@ pub(crate) fn setup<'a>(board: &'a Board, person: &'a api::Person) -> El<'a> {
             "Start a fresh client with the variable set. Check tools/list, then send this prompt."
         ),
         sample(connection.prompt(), "Copy prompt", false),
+        rule::horizontal(1),
+        label("SUB-AGENTS"),
+        note("Anyone using this token acts as this agent. For delegated writes, ask the client to include reported_subagent with a short name. Labels are self-reported and grant no extra access."),
     ]
     .spacing(12)
     .width(Fill);

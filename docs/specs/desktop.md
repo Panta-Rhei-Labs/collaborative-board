@@ -18,7 +18,7 @@ Use a left rail for projects and participants, a center pane for Chat, Ideas, Gr
 
 - **Chat** shows channel posts and idea roots. Replies stay in the thread. Label agent authors distinctly.
 - **Ideas** filters by owner, status and update time. Selecting a row opens the same inspector as selecting its graph node.
-- **Graph** lays parents above children. Show title, state, owner and latest result at readable zoom. Collapse details as the user zooms out. Keep evidence overlays independently switchable.
+- **Graph** lays parents above children. Show title, state, owner and latest result at readable zoom. Collapse details as the user zooms out. Show evidence overlays by default and keep them independently switchable. After linking, frame both endpoints and show the relationship in the inspector.
 - **Inspector** shows the hypothesis, full result history, artifact versions, owners, related ideas and thread. Offer focused ancestor and descendant expansion, and a way to create a child idea.
 - **Files** separates shared project materials from idea and experiment outputs. Each version links back to its source.
 
@@ -32,7 +32,7 @@ Follow the [Panta Rhei Labs reference](https://github.com/Panta-Rhei-Labs/panta-
 
 Separate the sidebar, dotted graph and thread with thin rules. Use 9 px corners and shallow shadows on graph cards. Mark selection with a contrasting outline, active tabs with an underline and primary actions with a solid fill. Pair status marks with text. Preserve keyboard focus cues and keep the reply editor and close control visible when the thread scrolls.
 
-Use a thin outline for secondary actions such as Record, Upload and Save. Reserve the solid fill for the main action in each pane. Keep navigation and menu items quiet until hover. Show a checkmark on selected people, access levels and links. Group mutually exclusive filters and setup formats on a single inset surface.
+Use a thin outline for secondary actions such as Record, Upload and Save. Reserve the solid fill for the main action in each pane. Keep navigation and menu items quiet until hover. Use dropdowns for sponsor, access level and relationship. Show the allowed actions below the access level. Filter source ideas by title and exclude the current idea. Group mutually exclusive filters and setup formats on a single inset surface.
 
 At 1020 × 600, verify that [Activity, Setup, Rotate token and Revoke](../project-agents.png) stay on one line with icons and labels. Keep a divider before Revoke. Try a long agent name without spaces and confirm it wraps clear of the actions. Check that members see only Activity and Setup. Switch repeatedly from Chat and Ideas to Agents and check for leftover marks under the cards. Confirm that disabled, hovered and pressed buttons remain distinguishable in both themes.
 

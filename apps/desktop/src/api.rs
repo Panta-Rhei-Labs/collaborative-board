@@ -55,6 +55,7 @@ pub struct Link {
 
 #[derive(Clone, Deserialize)]
 pub struct Post {
+    pub reported_subagent: Option<String>,
     pub body: String,
     pub actor_id: String,
     pub created_at: String,
@@ -78,6 +79,8 @@ pub struct Handoff {
 
 #[derive(Clone, Deserialize)]
 pub struct Idea {
+    pub creator_id: Option<String>,
+    pub reported_subagent: Option<String>,
     pub id: String,
     pub title: String,
     pub hypothesis: String,
@@ -182,6 +185,12 @@ async fn read_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<
         let code = error["error"].as_str().unwrap_or("request_failed");
         if response.status() == 503 && code == "auth_unavailable" {
             return Err(AUTH_BUSY.into());
+        }
+        if code == "project_busy" {
+            return Err("The project is in use. Try deleting again shortly.".into());
+        }
+        if code == "stale_cursor" {
+            return Err("The project changed. Refresh and review the latest version.".into());
         }
         return Err(format!(
             "{} · {}",
@@ -359,6 +368,7 @@ impl Api {
                     }
                 };
                 let files_url = format!("{path}/artifacts");
+                let offset = if active.id == channel { offset } else { 0 };
                 let posts_url = format!("{path}/messages?offset={offset}&limit=100");
                 let ((ideas, more_ideas), files, mut posts, detail) = tokio::try_join!(
                     ideas,
@@ -389,12 +399,12 @@ impl Api {
 
     pub async fn write(&self, method: Method, path: &str, payload: Value) -> Result<Value> {
         let request = self
-            .request(method, path)
+            .request(method.clone(), path)
             .await?
             .header("Idempotency-Key", Uuid::new_v4().to_string())
             .json(&payload);
         // A response can be lost after commit. Retry commands with the same receipt key.
-        let retry = if path.starts_with("channels/")
+        let retry = if (path.starts_with("channels/") && method != Method::DELETE)
             || path.starts_with("ideas/")
             || path.starts_with("artifacts/")
         {

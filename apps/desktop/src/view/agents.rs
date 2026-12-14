@@ -201,56 +201,77 @@ impl Board {
 
     fn agent_create(&self) -> El<'_> {
         let [name, level, sponsor] = &self.fields;
-        let mut left = column![
+        let sponsors: Vec<_> = self
+            .people
+            .iter()
+            .filter(|p| {
+                matches!(p.role.as_str(), "owner" | "member")
+                    && !p.pending
+                    && p.channel_id.as_ref().is_none_or(|c| c == &self.channel)
+            })
+            .map(|p| OptionRow::new(&p.id, &p.name))
+            .collect();
+        let ready = !name.trim().is_empty() && sponsors.iter().any(|p| p.id == *sponsor);
+        let left = column![
             label("AGENT NAME"),
             text_input("e.g. Research assistant", name)
+                .on_input(|v| Msg::Field(0, v))
                 .padding(10)
-                .size(15)
-                .style(style::input)
-                .on_input(|v| Msg::Field(0, v)),
+                .size(14)
+                .style(style::input),
             space().height(6),
             label("HUMAN SPONSOR"),
-            text("Removing this person also revokes their agents.")
+            dropdown(sponsors, sponsor, 2),
+            text("Removing the sponsor revokes this agent’s access.")
                 .size(13)
                 .style(style::muted)
         ]
         .spacing(10)
         .width(Fill);
-        for person in self.people.iter().filter(|p| {
-            matches!(p.role.as_str(), "owner" | "member")
-                && !p.pending
-                && p.channel_id.as_ref().is_none_or(|c| c == &self.channel)
-        }) {
-            left = left.push(choice(
-                clip(&person.name, 36),
-                Msg::Field(2, person.id.clone()),
-                sponsor == &person.id,
-            ));
-        }
-        let mut right = column![label("PROJECT ACCESS")].width(Fill).spacing(9);
-        for (value, name, hint) in [
+        let options = [
+            ("read_only", "Read only"),
+            ("contributor", "Contributor"),
+            ("researcher", "Researcher"),
+        ];
+        let mut right = column![
+            label("PROJECT ACCESS"),
+            dropdown(
+                options.map(|(id, name)| OptionRow::new(id, name)).to_vec(),
+                level,
+                1
+            ),
+            text("Access applies only to this project.")
+                .size(13)
+                .style(style::muted),
+            space().height(5)
+        ]
+        .width(Fill)
+        .spacing(10);
+        for (allowed, description) in [
+            (true, "Read discussions, results and files"),
             (
-                "read_only",
-                "Read only",
-                "Read discussions, results and files.",
+                matches!(level.as_str(), "contributor" | "researcher"),
+                "Post messages and create, edit or link ideas",
             ),
             (
-                "contributor",
-                "Contributor",
-                "Also post messages and create, edit or link ideas.",
-            ),
-            (
-                "researcher",
-                "Researcher",
-                "Also record experiments, publish files and hand off work.",
+                level == "researcher",
+                "Record experiments, publish files and hand off work",
             ),
         ] {
-            right = right
-                .push(choice(name, Msg::Field(1, value.into()), value == level))
-                .push(text(hint).size(13).style(style::muted));
+            let line = text(description).size(14).width(Fill);
+            right = right.push(
+                row![
+                    icon(if allowed { Icon::Check } else { Icon::Close }),
+                    if allowed {
+                        line
+                    } else {
+                        line.style(style::muted)
+                    }
+                ]
+                .spacing(8)
+                .align_y(Vertical::Center),
+            );
         }
-        let ready =
-            !name.trim().is_empty() && self.people.iter().any(|p| p.id == *sponsor && !p.pending);
         let submit = action(
             "Create token and continue",
             ready.then_some(Msg::AgentSubmit),
@@ -332,6 +353,10 @@ impl Board {
                 .as_str()
                 .unwrap_or("change")
                 .replace('_', " ");
+            let op = match event["reported_subagent"].as_str() {
+                Some(name) => format!("{op} · {name} (self-reported)"),
+                None => op,
+            };
             list = list
                 .push(
                     row![

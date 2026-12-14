@@ -4,6 +4,9 @@ mod agents;
 mod auth;
 mod meadow;
 use meadow::Meadow;
+mod pickers;
+pub(crate) use pickers::Sources;
+use pickers::{OptionRow, RELATIONS, dropdown};
 mod sidebar;
 mod style;
 mod thread;
@@ -212,7 +215,7 @@ impl Board {
                     Button::Primary,
                 ))
             }
-            return container(empty).center(Fill).into();
+            return container(empty).center(Fill).style(style::paper).into();
         };
         let compact =
             self.form != Form::None || (self.tab != Tab::Agents && self.project.detail.is_some());
@@ -257,6 +260,16 @@ impl Board {
         let head = column![
             row![
                 title(&channel.name).width(Fill),
+                (self.directory.actor.role == "owner").then(|| iced::widget::tooltip(
+                    button(icon(Icon::Trash))
+                        .padding(9)
+                        .style(Button::Ghost.style())
+                        .on_press(Msg::Open(Form::DeleteProject)),
+                    text("Delete project").size(13),
+                    iced::widget::tooltip::Position::Bottom
+                )
+                .style(style::panel)
+                .padding(7)),
                 icon_button(
                     Icon::Plus,
                     "New idea",
@@ -302,10 +315,10 @@ impl Board {
                 };
                 let evidence = tool(
                     Icon::Layers,
-                    if self.evidence {
+                    if !self.hide_evidence {
                         "Hide evidence"
                     } else {
-                        "Evidence"
+                        "Show evidence"
                     },
                     Msg::ToggleOverlay,
                 );
@@ -348,7 +361,10 @@ impl Board {
                 .push(rule::horizontal(1))
                 .push(label("RECENT IDEAS"));
             for idea in self.project.ideas.iter().take(4) {
-                history = history.push(self.idea_button(idea))
+                history = history.push(self.idea_button(idea));
+                if let Some(attribution) = self.attribution(idea) {
+                    history = history.push(attribution);
+                }
             }
         }
         column![
@@ -359,6 +375,16 @@ impl Board {
             self.composer(false)
         ]
         .into()
+    }
+
+    fn attribution<'a>(&self, idea: &Idea) -> Option<Text<'a>> {
+        let label = idea.reported_subagent.as_deref()?;
+        let author = self.person(idea.creator_id.as_deref()?);
+        Some(
+            text(format!("Created by {author} · {label} (self-reported)"))
+                .size(13)
+                .style(style::muted),
+        )
     }
 
     fn post<'a>(&'a self, post: &'a Post) -> El<'a> {
@@ -377,6 +403,11 @@ impl Board {
             ]
             .align_y(Vertical::Center)
             .spacing(8),
+            post.reported_subagent.as_deref().map(|name| text(format!(
+                "Sub-agent · {name} (self-reported)"
+            ))
+            .size(13)
+            .style(style::muted)),
             text(&post.body).size(15)
         ]
         .spacing(5)
@@ -459,7 +490,7 @@ impl Board {
 
     fn ideas(&self) -> El<'_> {
         let mut list = column![
-            text_input("Filter by title, status or owner", &self.query)
+            text_input("Filter by title, status, owner or sub-agent", &self.query)
                 .on_input(Msg::Search)
                 .padding(9)
                 .style(style::input)
@@ -473,9 +504,15 @@ impl Board {
         let mut count = 0;
         for idea in &self.project.ideas {
             let owner = self.person(&idea.owner_id);
-            if !format!("{} {} {}", idea.title, idea.status.replace('_', " "), owner)
-                .to_lowercase()
-                .contains(&query)
+            if !format!(
+                "{} {} {} {}",
+                idea.title,
+                idea.status.replace('_', " "),
+                owner,
+                idea.reported_subagent.as_deref().unwrap_or_default()
+            )
+            .to_lowercase()
+            .contains(&query)
             {
                 continue;
             }
@@ -488,6 +525,7 @@ impl Board {
                         label(clip(owner, 18))
                     ],
                     self.idea_button(idea),
+                    self.attribution(idea),
                     text(clip(&idea.hypothesis, 150)).size(14),
                     rule::horizontal(1)
                 ]
@@ -597,6 +635,29 @@ impl Board {
         .padding(18)
         .width(Fill);
         match self.form {
+            Form::DeleteProject => {
+                if let Some(project) = &self.project.channel {
+                    let warning = "This permanently deletes the channel for everyone, including \
+                                   ideas, discussions, experiments and stored files. It revokes project access.";
+                    let note =
+                        "External files stay at their original locations. This cannot be undone.";
+                    form = form
+                        .push(title("Delete project?"))
+                        .push(text(&project.name).font(BOLD).size(16))
+                        .push(text(warning).size(14))
+                        .push(text(note).style(style::muted).size(13));
+                    if self.form_revision != Some(project.cursor) {
+                        form = form.push(
+                            text("The project changed. Cancel and review it before deleting.")
+                                .size(14),
+                        );
+                    } else {
+                        form = form
+                            .push(label("TYPE THE PROJECT NAME TO CONFIRM"))
+                            .push(input(0, "Exact project name"));
+                    }
+                }
+            }
             Form::Channel => {
                 form = form
                     .push(title("New channel"))
@@ -672,40 +733,56 @@ impl Board {
                 }
             }
             Form::Link => {
-                form = form.push(title("Link idea")).push(label("THIS IDEA ..."));
-                for relation in [
-                    "derived_from",
-                    "inspired_by",
-                    "combines",
-                    "contradicts",
-                    "replicates",
-                    "related_to",
-                ] {
-                    form = form.push(choice(
-                        relation.replace('_', " "),
-                        Msg::Field(1, relation.into()),
-                        b == relation,
-                    ));
+                form = form.push(title("Link ideas"));
+                if let Some(idea) = self.project.detail.as_ref() {
+                    form = form
+                        .push(label("THIS IDEA"))
+                        .push(text(&idea.title).size(16).font(BOLD));
                 }
-                form = form.push(label("SOURCE IDEA"));
-                for idea in self.project.ideas.iter().filter(|i| i.id != self.selected) {
-                    form = form.push(choice(
-                        &idea.title,
-                        Msg::Field(0, idea.id.clone()),
-                        a == &idea.id,
-                    ));
+                let options = RELATIONS
+                    .map(|(id, name)| OptionRow::new(id, name))
+                    .to_vec();
+                form = form
+                    .push(label("RELATIONSHIP"))
+                    .push(dropdown(options, b, 1))
+                    .push(label("SOURCE IDEA"));
+                if self.project.ideas.iter().any(|i| i.id != self.selected) {
+                    form = form.push(self.sources.picker(a));
+                } else {
+                    form = form.push(text("Create another idea before linking.").size(14));
+                }
+                if let Some(source) = self.project.ideas.iter().find(|idea| idea.id == *a) {
+                    let hint = if matches!(b.as_str(), "derived_from" | "inspired_by" | "combines")
+                    {
+                        "A solid arrow will point from the source to this idea."
+                    } else {
+                        "A dashed evidence line will connect these ideas."
+                    };
+                    form = form
+                        .push(text(&source.title).size(14))
+                        .push(text(hint).size(13).style(style::muted));
                 }
             }
             Form::None => {}
         }
         let confirm = match self.form {
+            Form::DeleteProject => "Delete permanently",
+            Form::Link => "Link and view graph",
             Form::Revoke => "Revoke access",
             Form::Invite if self.provider.is_some() => "Create member invitation",
             Form::Invite => "Create access token",
             Form::Handoff => "Hand off",
             _ => "Save",
         };
-        let ready = !a.trim().is_empty() && (self.form != Form::Handoff || !c.trim().is_empty());
+        let ready = match self.form {
+            Form::DeleteProject => self.can_delete_project(),
+            Form::Link => self
+                .project
+                .ideas
+                .iter()
+                .any(|i| i.id == *a && i.id != self.selected),
+            _ => !a.trim().is_empty() && (self.form != Form::Handoff || !c.trim().is_empty()),
+        };
         form = form.push(action(
             confirm,
             ready.then_some(Msg::Submit),

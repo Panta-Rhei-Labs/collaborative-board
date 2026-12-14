@@ -43,6 +43,7 @@ enum Form {
     #[default]
     None,
     Channel,
+    DeleteProject,
     Idea,
     Child,
     Experiment,
@@ -143,7 +144,9 @@ struct Board {
     dark: bool,
     account_open: bool,
     status_picker: view::StatusPicker,
-    evidence: bool,
+    sources: view::Sources,
+    focus_link: Option<(String, String)>,
+    hide_evidence: bool,
     generation: u64,
     loading: bool,
     poll: Option<tokio::sync::oneshot::Sender<()>>,
@@ -302,6 +305,33 @@ impl Board {
         task
     }
 
+    fn can_delete_project(&self) -> bool {
+        self.directory.actor.role == "owner"
+            && self.project.channel.as_ref().is_some_and(|project| {
+                project.id == self.channel
+                    && self.fields[0] == project.name
+                    && self.form_revision == Some(project.cursor)
+            })
+    }
+
+    fn clear_project(&mut self) {
+        self.leave_agents();
+        self.invite.clear();
+        self.selected.clear();
+        self.reply.clear();
+        self.compose.clear();
+        self.form = Form::None;
+        self.fields = Default::default();
+        self.project = Project::default();
+        self.graph = graph::Layout::default();
+        self.sources = view::Sources::default();
+        self.focus_link = None;
+        self.hide_evidence = false;
+        self.offset = 0;
+        self.query.clear();
+        self.tab = Tab::Chat;
+    }
+
     fn submit(&mut self, msg: Msg) -> Task<Msg> {
         if self.form != Form::None && !matches!(msg, Msg::Submit) {
             self.error = "Save or cancel the open form first.".into();
@@ -317,6 +347,16 @@ impl Board {
         let (path, payload) = match msg {
             Msg::Submit => match self.form {
                 Form::None => return Task::none(),
+                Form::DeleteProject => {
+                    if !self.can_delete_project() {
+                        return Task::none();
+                    }
+                    method = Method::DELETE;
+                    (
+                        channel,
+                        json!({"confirm_name":a,"expected_cursor":self.form_revision}),
+                    )
+                }
                 Form::Channel => ("channels".into(), json!({"name":a,"context":b})),
                 Form::Invite => ("principals".into(), json!({"name":a,"role":"member"})),
                 Form::Revoke => {
@@ -604,6 +644,15 @@ impl Board {
                             self.clear_agent_token();
                         }
                         if let Some(project) = snapshot.project {
+                            if !self.channel.is_empty()
+                                && project
+                                    .channel
+                                    .as_ref()
+                                    .is_none_or(|c| c.id != self.channel)
+                            {
+                                self.clear_project();
+                                self.notice = "Project removed".into();
+                            }
                             self.channel = project
                                 .channel
                                 .as_ref()
@@ -615,6 +664,9 @@ impl Board {
                                 .map(|i| i.id.clone())
                                 .unwrap_or_default();
                             self.graph = graph::Layout::new(&project.ideas);
+                            if let Some((source, target)) = &self.focus_link {
+                                self.graph.focus(&project.ideas, source, target);
+                            }
                             self.project = project;
                         }
                     }
@@ -636,9 +688,22 @@ impl Board {
                             return self.reload(false);
                         }
                         match self.form {
+                            Form::DeleteProject => {
+                                self.directory.items.retain(|c| c.id != id);
+                                self.people.retain(|p| p.channel_id.as_ref() != Some(&id));
+                                let task = self.update(Msg::Channel(String::new()));
+                                self.notice = "Project deleted".into();
+                                return task;
+                            }
                             Form::Channel => {
                                 self.form = Form::None;
                                 return self.update(Msg::Channel(id));
+                            }
+                            Form::Link => {
+                                self.tab = Tab::Graph;
+                                self.hide_evidence = false;
+                                self.focus_link =
+                                    Some((self.fields[0].clone(), self.selected.clone()));
                             }
                             Form::Invite => {
                                 self.invite = data["token"].as_str().unwrap_or_default().to_owned();
@@ -703,17 +768,8 @@ impl Board {
                 self.tab = tab;
             }
             Msg::Channel(id) => {
-                self.leave_agents();
-                self.invite.clear();
+                self.clear_project();
                 self.channel = id;
-                self.selected.clear();
-                self.reply.clear();
-                self.compose.clear();
-                self.form = Form::None;
-                self.project = Project::default();
-                self.offset = 0;
-                self.query.clear();
-                self.tab = Tab::Chat;
                 return self.reload(false);
             }
             Msg::Page(offset) => {
@@ -741,7 +797,7 @@ impl Board {
                     );
                 }
             }
-            Msg::ToggleOverlay => self.evidence = !self.evidence,
+            Msg::ToggleOverlay => self.hide_evidence = !self.hide_evidence,
             Msg::Search(value) => self.query = value,
             Msg::Compose(value) => self.compose = value,
             Msg::Reply(value) => self.reply = value,
@@ -750,8 +806,15 @@ impl Board {
                     self.leave_agents();
                     self.tab = Tab::Chat;
                 }
+                if form == Form::Link {
+                    self.sources = view::Sources::new(&self.project.ideas, &self.selected);
+                }
                 self.form = form;
-                self.form_revision = self.project.detail.as_ref().map(|d| d.revision);
+                self.form_revision = if form == Form::DeleteProject {
+                    self.project.channel.as_ref().map(|c| c.cursor)
+                } else {
+                    self.project.detail.as_ref().map(|d| d.revision)
+                };
                 self.fields = Default::default();
                 self.error.clear();
                 self.notice.clear();
@@ -840,6 +903,68 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deletion_is_bound_to_the_owner_project_and_reviewed_cursor() {
+        let mut app = Board {
+            channel: "one".into(),
+            ..Board::default()
+        };
+        app.directory.actor.role = "owner".into();
+        app.project.channel = Some(api::Channel {
+            id: "one".into(),
+            name: "Forest".into(),
+            context: String::new(),
+            cursor: 3,
+        });
+        let _ = app.update(Msg::Open(Form::DeleteProject));
+        let _ = app.update(Msg::Field(0, "forest".into()));
+        assert!(!app.can_delete_project());
+        let _ = app.update(Msg::Field(0, "Forest".into()));
+        assert!(app.can_delete_project());
+        app.directory.actor.role = "member".into();
+        assert!(!app.can_delete_project());
+        app.directory.actor.role = "owner".into();
+        app.project.channel.as_mut().unwrap().cursor += 1;
+        assert!(!app.can_delete_project());
+    }
+
+    #[test]
+    fn losing_a_channel_discards_drafts_and_pending_agent_setup() {
+        let mut app = Board {
+            channel: "gone".into(),
+            compose: "private".into(),
+            reply: "draft".into(),
+            offset: 100,
+            tab: Tab::Agents,
+            agent_page: AgentPage::Create,
+            fields: ["draft".into(), "researcher".into(), "owner".into()],
+            ..Board::default()
+        };
+        let project = Project {
+            channel: Some(api::Channel {
+                id: "other".into(),
+                name: "Other".into(),
+                context: String::new(),
+                cursor: 0,
+            }),
+            ..Project::default()
+        };
+        let snapshot = Snapshot {
+            directory: Directory::default(),
+            people: vec![],
+            project: Some(project),
+        };
+        let _ = app.update(Msg::Loaded(app.generation, Box::new(Ok(Some(snapshot)))));
+        assert_eq!(app.channel, "other");
+        assert!(app.tab == Tab::Chat && app.agent_page == AgentPage::Directory);
+        assert!(
+            app.compose.is_empty()
+                && app.reply.is_empty()
+                && app.fields.iter().all(String::is_empty)
+        );
+        assert_eq!(app.offset, 0);
+    }
 
     #[test]
     fn runtime_overrides_replace_the_entire_hosted_profile() {
