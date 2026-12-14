@@ -219,6 +219,7 @@ async fn invite(
     )
     .await?;
     tx.commit().await?;
+    app.notify(&actor.workspace_id, None);
     Ok(Json(json!({"id":id,"token":token})))
 }
 
@@ -234,12 +235,13 @@ async fn rotate(
         "UPDATE principals SET token_hash=$3
          WHERE workspace_id=$1 AND id=$2 AND role='agent' AND NOT revoked RETURNING id",
     )
-    .bind(actor.workspace_id)
+    .bind(&actor.workspace_id)
     .bind(&id)
     .bind(hash(&token))
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
+    app.notify(&actor.workspace_id, None);
     Ok(Json(json!({"id":id,"token":token})))
 }
 
@@ -266,6 +268,7 @@ async fn revoke(
     .execute(&mut *db)
     .await?;
     db.commit().await?;
+    app.notify(&actor.workspace_id, None);
     Ok(Json(json!({"id":id,"revoked":true})))
 }
 
@@ -275,9 +278,7 @@ async fn principals(State(app): State<App>, headers: HeaderMap) -> Result<Json<V
     ))
 }
 
-pub async fn members(db: &mut Db, actor: &Actor) -> Result<Value> {
-    let items: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object(
+const MEMBERS: &str = "SELECT jsonb_build_object(
             'id',id,'workspace_id',workspace_id,'name',name,'role',role,'channel_id',channel_id,
             'pending',role='member' AND coalesce(token_hash LIKE 'invite:%',false))
          || CASE WHEN role='agent' THEN jsonb_build_object(
@@ -286,12 +287,14 @@ pub async fn members(db: &mut Db, actor: &Actor) -> Result<Value> {
          ELSE '{}'::jsonb END
          FROM principals WHERE workspace_id=$1 AND NOT revoked
            AND ($2::text IS NULL OR channel_id IS NULL OR channel_id=$2)
-         ORDER BY name,id",
-    )
-    .bind(&actor.workspace_id)
-    .bind(&actor.channel_id)
-    .fetch_all(db)
-    .await?;
+         ORDER BY name,id";
+
+pub async fn members(db: &mut Db, actor: &Actor) -> Result<Value> {
+    let items: Vec<Value> = sqlx::query_scalar(MEMBERS)
+        .bind(&actor.workspace_id)
+        .bind(&actor.channel_id)
+        .fetch_all(db)
+        .await?;
     Ok(json!({"items":items}))
 }
 
@@ -310,12 +313,13 @@ async fn create_channel(
     let id = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO channels(id,workspace_id,name,context) VALUES ($1,$2,$3,$4)")
         .bind(&id)
-        .bind(actor.workspace_id)
+        .bind(&actor.workspace_id)
         .bind(name)
         .bind(context)
         .execute(&mut *db)
         .await?;
     db.commit().await?;
+    app.notify(&actor.workspace_id, None);
     Ok(Json(
         json!({"id":id,"name":name,"context":context,"cursor":0}),
     ))
@@ -327,10 +331,47 @@ async fn channels(State(app): State<App>, headers: HeaderMap) -> Result<Json<Val
     ))
 }
 
+const CHANNELS: &str =
+    "SELECT jsonb_build_object('id',id,'name',name,'context',context,'cursor',cursor)
+    FROM channels WHERE workspace_id=$1 AND ($2::text IS NULL OR id=$2) ORDER BY name,id";
+
 pub async fn list(db: &mut Db, actor: &Actor) -> Result<Value> {
-    let items:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'context',context,'cursor',cursor) FROM channels WHERE workspace_id=$1 AND ($2::text IS NULL OR id=$2) ORDER BY name,id")
-        .bind(&actor.workspace_id).bind(&actor.channel_id).fetch_all(db).await?;
+    let items: Vec<Value> = sqlx::query_scalar(CHANNELS)
+        .bind(&actor.workspace_id)
+        .bind(&actor.channel_id)
+        .fetch_all(db)
+        .await?;
     Ok(json!({"items":items,"actor":actor}))
+}
+
+// Reuse the scoped list queries in one statement so the tag covers one snapshot.
+// Only the digest crosses the database connection on an unchanged refresh.
+pub(super) async fn directory(
+    db: &mut Db,
+    actor: &Actor,
+    previous: Option<&str>,
+) -> Result<(String, Option<String>)> {
+    static QUERY: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            r#"WITH snapshot AS MATERIALIZED (
+            SELECT jsonb_build_object(
+                'channels', jsonb_build_object('actor', $3::jsonb, 'items', ARRAY({CHANNELS})),
+                'principals', jsonb_build_object('items', ARRAY({MEMBERS}))
+            )::text AS body
+        ), tagged AS MATERIALIZED (
+            SELECT body, '"' || encode(sha256(convert_to(body,'UTF8')), 'hex') || '"' AS tag
+            FROM snapshot
+        )
+        SELECT tag, CASE WHEN tag IS DISTINCT FROM $4 THEN body END FROM tagged"#
+        )
+    });
+    Ok(sqlx::query_as(&QUERY)
+        .bind(&actor.workspace_id)
+        .bind(&actor.channel_id)
+        .bind(sqlx::types::Json(actor))
+        .bind(previous)
+        .fetch_one(db)
+        .await?)
 }
 
 #[cfg(test)]

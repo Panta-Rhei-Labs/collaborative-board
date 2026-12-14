@@ -4,7 +4,7 @@ mod auth;
 pub use agents::mcp_endpoint;
 use auth::Credential;
 pub use auth::{Login, PendingLogin, Supabase};
-use reqwest::{Client, Method, RequestBuilder, Url, redirect::Policy};
+use reqwest::{Client, Method, RequestBuilder, StatusCode, Url, header, redirect::Policy};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -113,8 +113,28 @@ pub struct File {
 
 #[derive(Clone, Deserialize, Default)]
 pub struct Directory {
+    #[serde(skip)]
+    pub etag: Option<String>,
     pub actor: Person,
     pub items: Vec<Channel>,
+}
+
+#[derive(Deserialize)]
+struct Listings {
+    channels: Directory,
+    principals: Page<Person>,
+}
+
+pub struct Poll {
+    tag: String,
+    cancelled: tokio::sync::oneshot::Receiver<()>,
+}
+
+impl Poll {
+    pub fn new(tag: String) -> (Self, tokio::sync::oneshot::Sender<()>) {
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        (Self { tag, cancelled }, cancel)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -143,7 +163,10 @@ struct Page<T> {
 }
 
 async fn body(request: RequestBuilder, limit: usize) -> Result<Vec<u8>> {
-    let mut response = request.send().await.map_err(|_| OFFLINE)?;
+    read_body(request.send().await.map_err(|_| OFFLINE)?, limit).await
+}
+
+async fn read_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     if response.status() == 401 {
         return Err(UNAUTHORIZED.into());
     }
@@ -244,8 +267,66 @@ impl Api {
         previous: Option<i64>,
         offset: usize,
     ) -> Result<Snapshot> {
-        let (directory, people): (Directory, Page<Person>) =
-            tokio::try_join!(self.get("channels"), self.get("principals"))?;
+        self.refresh(channel, selected, previous, offset, None)
+            .await?
+            .ok_or_else(|| "Missing initial directory.".into())
+    }
+
+    async fn listings(&self, poll: Option<Poll>) -> Result<Option<Listings>> {
+        // Finish any token rotation before making the HTTP wait cancellable.
+        let request = self.request(Method::GET, "directory").await?;
+        let response = if let Some(Poll { tag, cancelled }) = poll {
+            let request = request
+                .query(&[("wait", 20)])
+                .header(header::IF_NONE_MATCH, tag);
+            tokio::select! {
+                biased;
+                _ = cancelled => return Ok(None),
+                result = request.send() => result.map_err(|_| OFFLINE)?,
+            }
+        } else {
+            request.send().await.map_err(|_| OFFLINE)?
+        };
+        match response.status() {
+            StatusCode::NOT_MODIFIED => return Ok(None),
+            StatusCode::NOT_FOUND => {
+                // Older board servers expose just the two individual lists.
+                let (channels, principals) =
+                    tokio::try_join!(self.get("channels"), self.get("principals"))?;
+                return Ok(Some(Listings {
+                    channels,
+                    principals,
+                }));
+            }
+            _ => {}
+        }
+        let etag = response
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let data = read_body(response, 32 * 1024 * 1024).await?;
+        let mut listings: Listings = serde_json::from_slice(&data)
+            .map_err(|_| "Unexpected directory response. Check the server version.")?;
+        listings.channels.etag = etag;
+        Ok(Some(listings))
+    }
+
+    pub async fn refresh(
+        self,
+        channel: String,
+        selected: String,
+        previous: Option<i64>,
+        offset: usize,
+        poll: Option<Poll>,
+    ) -> Result<Option<Snapshot>> {
+        let Some(Listings {
+            channels: directory,
+            principals: people,
+        }) = self.listings(poll).await?
+        else {
+            return Ok(None);
+        };
         let active = directory
             .items
             .iter()
@@ -299,11 +380,11 @@ impl Api {
             }
             None => Some(Project::default()),
         };
-        Ok(Snapshot {
+        Ok(Some(Snapshot {
             directory,
             people: people.items,
             project,
-        })
+        }))
     }
 
     pub async fn write(&self, method: Method, path: &str, payload: Value) -> Result<Value> {
@@ -407,6 +488,104 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn fixture(router: axum::Router) -> Api {
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", socket.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+        Api::new(&url, "test-token").unwrap()
+    }
+
+    #[tokio::test]
+    async fn conditional_refresh_preserves_the_snapshot_and_rejects_revocation() {
+        use axum::{
+            Json, Router,
+            http::{HeaderMap, Uri},
+            response::IntoResponse,
+            routing::get,
+        };
+        let route = |headers: HeaderMap, uri: Uri| async move {
+            assert_eq!(headers["authorization"], "Bearer test-token");
+            if let Some(tag) = headers.get(header::IF_NONE_MATCH) {
+                assert_eq!(uri.query(), Some("wait=20"));
+                return if tag == r#""same""# {
+                    StatusCode::NOT_MODIFIED.into_response()
+                } else {
+                    StatusCode::UNAUTHORIZED.into_response()
+                };
+            }
+            assert!(uri.query().is_none());
+            let data = json!({
+                "channels":{"actor":{"id":"a","role":"owner","name":"A"},"items":[]},
+                "principals":{"items":[]}
+            });
+            ([(header::ETAG, r#""same""#)], Json(data)).into_response()
+        };
+        let api = fixture(Router::new().route("/v1/directory", get(route))).await;
+        let snapshot = api
+            .clone()
+            .load(String::new(), String::new(), None, 0)
+            .await
+            .unwrap();
+        assert_eq!(snapshot.directory.actor.id, "a");
+        let (poll, _handle) = Poll::new(snapshot.directory.etag.unwrap());
+        assert!(
+            api.clone()
+                .refresh(String::new(), String::new(), None, 0, Some(poll))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let (poll, _handle) = Poll::new("revoked".into());
+        assert!(matches!(api.listings(Some(poll)).await, Err(e) if e == UNAUTHORIZED));
+    }
+
+    #[tokio::test]
+    async fn dropping_the_poll_handle_interrupts_a_pending_request() {
+        use axum::{Router, routing::get};
+        use std::sync::Arc;
+        use tokio::{sync::Notify, time::timeout};
+        let started = Arc::new(Notify::new());
+        let signal = started.clone();
+        let handler = move || async move {
+            signal.notify_one();
+            std::future::pending::<()>().await
+        };
+        let api = fixture(Router::new().route("/v1/directory", get(handler))).await;
+        let (poll, cancel) = Poll::new("known".into());
+        let waiting = tokio::spawn(async move { api.listings(Some(poll)).await });
+        timeout(Duration::from_secs(3), started.notified())
+            .await
+            .unwrap();
+        drop(cancel);
+        let result = timeout(Duration::from_secs(1), waiting)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(result.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_older_server_can_still_load_the_directory() {
+        use axum::{Json, Router, routing::get};
+        let router = Router::new()
+            .route(
+                "/v1/channels",
+                get(|| async {
+                    Json(json!({"actor":{"id":"a","role":"owner","name":"A"},"items":[]}))
+                }),
+            )
+            .route(
+                "/v1/principals",
+                get(|| async { Json(json!({"items":[]})) }),
+            );
+        let api = fixture(router).await;
+        let result = api.listings(None).await.unwrap().unwrap();
+        assert_eq!(result.channels.actor.name, "A");
+        assert!(result.channels.etag.is_none());
+    }
+
     #[test]
     fn restricts_transport_and_embedded_credentials() {
         for url in [

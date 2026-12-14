@@ -20,6 +20,16 @@ A rejected invitation returns 403. An existing member trying to claim another in
 
 For a channel command, put the target ID in the path and send a unique `Idempotency-Key` header. Use an identical key and payload on a retry. The [retry example](specs/agents.md#a-lost-response) covers switching transports. A finalization request requires an empty JSON object. Transfer file bytes separately with `PUT /v1/artifacts/{artifact_id}/content`.
 
+## Watch the directory
+
+Send an authenticated `GET /v1/directory` to receive `channels` and `principals` with the same shapes and access rules as the two individual GET endpoints. Save the quoted `ETag` response header with the snapshot. Send that exact value as `If-None-Match` on `GET /v1/directory?wait=20`. The optional wait is an integer from 0 through 20 seconds and defaults to 0.
+
+- A changed directory returns 200 with both lists and a new tag. Use each channel's cursor to decide which project needs a reload.
+- An unchanged directory returns 304 with no body when the wait ends. Keep the previous snapshot. After reconnecting, repeat the request with the last successfully applied tag.
+- Use a new unconditional request for a different session. A 401 invalidates the local snapshot.
+
+Local writes and access changes wake pending requests. The server checks credentials and scope again before sending new data. Updates on another replica and agent presence timestamps can take until the next check. Set the HTTP timeout above the requested wait.
+
 ## Manage agent credentials
 
 The workspace owner issues a credential with `POST /v1/principals`.

@@ -170,6 +170,84 @@ class Identity(Board):
         self.owner.api(f"/principals/{self.a_id}", method="DELETE")
         self.a.api("/channels", status=(401,))
 
+    def test_directory(self) -> None:
+        """M1/M7. Conditional reads retain both lists, actor scope and cursors."""
+        self.owner.api("/channels", {"name": "hidden"})
+        self.a.api("/directory?wait=21", status=(400,))
+        with self.a.request("GET", "/v1/directory") as response:
+            tag = response.headers["ETag"]
+            directory = json.load(response)
+        self.assertEqual(directory["channels"], self.a.api("/channels"))
+        self.assertEqual(directory["principals"], self.a.api("/principals"))
+        self.assertEqual(
+            [c["id"] for c in directory["channels"]["items"]], [self.channel]
+        )
+        headers = {"If-None-Match": tag}
+        self.other.api(
+            f"/channels/{self.control}/messages", {"body": "other workspace"}
+        )
+        start = time.monotonic()
+        with self.a.request(
+            "GET", "/v1/directory?wait=1", headers=headers, status=(304,)
+        ) as response:
+            self.assertGreaterEqual(time.monotonic() - start, 0.9)
+            self.assertEqual(response.read(), b"")
+            self.assertEqual(response.headers["ETag"], tag)
+        # A write between waits is visible without another notification.
+        self.owner.api(self.path + "/messages", {"body": "new"})
+        with self.a.request("GET", "/v1/directory", headers=headers) as response:
+            self.assertNotEqual(response.headers["ETag"], tag)
+            self.assertEqual(json.load(response)["channels"]["items"][0]["cursor"], 1)
+
+    def test_directory_wait(self) -> None:
+        """M2/M7. REST and MCP commits wake idle readers, including on revocation."""
+        agent = MCP(self.a)
+
+        def wait(client: Client, tag: str, status: int) -> dict:
+            with client.request(
+                "GET",
+                "/v1/directory?wait=7",
+                headers={"If-None-Match": tag},
+                status=(status,),
+            ) as response:
+                return json.load(response)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            for change in ("post", "invite", "revoke"):
+                client = self.a if change == "revoke" else self.owner
+                with client.request("GET", "/v1/directory") as response:
+                    tag = response.headers["ETag"]
+                    previous = json.load(response)
+                pending = executor.submit(
+                    wait, client, tag, 401 if change == "revoke" else 200
+                )
+                time.sleep(0.15)
+                self.assertFalse(pending.done())
+                if change == "post":
+                    agent.tool(
+                        "post_message",
+                        channel_id=self.channel,
+                        body="wake",
+                        idempotency_key="wake",
+                    )
+                    current = pending.result(timeout=4)
+                    self.assertEqual(current["channels"]["items"][0]["cursor"], 1)
+                elif change == "invite":
+                    self.owner.api(
+                        "/principals", {"role": "member", "name": "New member"}
+                    )
+                    current = pending.result(timeout=4)
+                    self.assertEqual(current["channels"], previous["channels"])
+                    self.assertIn(
+                        "New member",
+                        [p["name"] for p in current["principals"]["items"]],
+                    )
+                else:
+                    self.owner.api(f"/principals/{self.a_id}", method="DELETE")
+                    self.assertEqual(
+                        pending.result(timeout=4)["error"], "unauthenticated"
+                    )
+
     def test_cursor_and_revocation(self) -> None:
         """M7. Reconnect after a gap and revoke a stream while the client is live."""
         first = {"context": "Before the disconnect", "expected_cursor": 0}

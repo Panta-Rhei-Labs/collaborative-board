@@ -22,6 +22,10 @@ Use a left rail for projects and participants, a center pane for Chat, Ideas, Gr
 - **Inspector** shows the hypothesis, full result history, artifact versions, owners, related ideas and thread. Offer focused ancestor and descendant expansion, and a way to create a child idea.
 - **Files** separates shared project materials from idea and experiment outputs. Each version links back to its source.
 
+## Refresh and access
+
+A background refresh must leave drafts and controls usable. Keep the current snapshot on a 304 or a transient connection failure. Cancel the wait on manual refresh, navigation that replaces the snapshot, writes and sign-out. Ignore late results from earlier generations. A rejected session must clear the snapshot. See the [directory contract](../api.md#watch-the-directory) and [desktop guide](../desktop-use.md#refresh-and-history).
+
 ## Visual language
 
 Follow the [Panta Rhei Labs reference](https://github.com/Panta-Rhei-Labs/panta-rhei-labs.github.io/blob/b8d6df4/src/styles/site.css). Use pixel art of bees pollinating daisies on the sign-in screen and in the sidebar. Keep serif headings, sans-serif body and monospace labels. Distinguish people from agents with circular human avatars and square robot badges. The account row combines identity, connection state and a menu for appearance, revocation and sign-out.

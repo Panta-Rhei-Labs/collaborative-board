@@ -198,6 +198,27 @@ fn operation(name: &str, summary: &str, method: &str, path: &str, mut schema: Va
 }
 
 fn administration(paths: &mut Value) {
+    let path = "/v1/directory";
+    let mut directory = operation(
+        "get_directory",
+        "Read visible channels and principals together. Wait only if the supplied ETag matches.",
+        "get",
+        path,
+        json!({"properties":{"wait":{"type":"integer","minimum":0,"maximum":crate::streams::MAX_WAIT,"default":0,"description":"Maximum wait in seconds"}}}),
+    );
+    directory["parameters"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"If-None-Match","in":"header","schema":{"type":"string"}}));
+    let tag = json!({"ETag":{"schema":{"type":"string"}}});
+    directory["responses"]["200"]["headers"] = tag.clone();
+    directory["responses"]["200"]["content"]["application/json"]["schema"] = json!({
+        "type":"object","required":["channels","principals"],
+        "properties":{"channels":{"type":"object"},"principals":{"type":"object"}}
+    });
+    directory["responses"]["304"] = json!({"description":"Directory unchanged","headers":tag});
+    paths[path]["get"] = directory;
+
     let text = json!({"type":"string","minLength":1});
     let session = "/v1/session";
     paths[session]["post"] = operation(
@@ -337,7 +358,7 @@ mod tests {
         for tool in crate::mcp::tools() {
             assert!(operations.contains(tool.name.as_ref()));
         }
-        assert_eq!(operations.len(), 30);
+        assert_eq!(operations.len(), 31);
         assert_eq!(doc["x-mcp-tools"].as_array().unwrap().len(), SHARED.len());
         for tool in doc["x-mcp-tools"].as_array().unwrap() {
             assert_eq!(tool["inputSchema"]["type"], "object");
@@ -390,6 +411,9 @@ mod tests {
                 .iter()
                 .any(|p| p["name"] == "q" && p["in"] == "query" && p["required"] == true)
         );
+        let directory = &paths["/v1/directory"]["get"];
+        assert!(directory["responses"]["200"]["headers"]["ETag"].is_object());
+        assert!(directory["responses"]["304"].is_object());
         let events = &paths["/v1/channels/{channel_id}/events"]["get"];
         assert!(events["responses"]["200"]["content"]["text/event-stream"].is_object());
         let bytes = &paths["/v1/artifacts/{artifact_id}/content"];

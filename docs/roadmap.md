@@ -7,7 +7,7 @@ The first self-hosted MVP runs on Linux. The [acceptance scenario](specs/mvp.md)
 | Bootstrap | Rust workspace, native CI, contributor rules and local skills | Keep locked dependencies current |
 | 0. Desktop trial | Iced with tiny-skia, graph selection, light and dark themes | Complete [frame and input measurements](specs/desktop.md#measurement-protocol) on each platform |
 | 1. Identity and persistence | Private PostgreSQL schema, SQLx migrations, local Supabase email and GitHub OAuth flows, member invitations, sponsored project agents, permission levels and token rotation | Live GitHub consent checks and hosted login qualification |
-| 2. Conversation | Projects, threads, REST, cursor-based changes, live SSE and desktop polling | Persistent offline cache and live desktop subscriptions |
+| 2. Conversation | Projects, threads, REST, cursor-based changes, SSE and conditional desktop refresh with local commit notifications | Persistent offline cache and cross-replica notifications |
 | 3. Agent collaboration | MCP setup and tool explorer, separate server launcher, bounded context, search, retries and source-linked handoffs | Measure deeper pagination and high write contention |
 | 4. Research | Acyclic lineage, evidence overlays, trials and inspector | Expand graph navigation beyond 1,000 recent ideas |
 | 5. Artifacts | Private local and S3 backends, verified files and external references | Automated expiry cleanup and hosted provider qualification |

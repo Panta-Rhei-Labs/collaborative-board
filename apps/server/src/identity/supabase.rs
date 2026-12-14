@@ -150,6 +150,7 @@ pub(super) async fn session(
         .bind(uid.to_string())
         .execute(&mut *tx)
         .await?;
+    let claiming = input.invite_token.is_some();
     let actor = match (member(&mut tx, uid).await?, input.invite_token) {
         (Some(actor), None) => actor,
         (Some(_), Some(_)) => return Err(Error::conflict("already_bound")),
@@ -186,6 +187,9 @@ pub(super) async fn session(
         }
     };
     tx.commit().await?;
+    if claiming {
+        app.notify(&actor.workspace_id, None);
+    }
     Ok(Json(actor))
 }
 

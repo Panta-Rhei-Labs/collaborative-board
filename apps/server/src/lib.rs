@@ -26,6 +26,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct App {
     pub pool: PgPool,
     pub storage: files::Storage,
+    changes: tokio::sync::broadcast::Sender<streams::Change>,
     admin: Option<[u8; 32]>,
     supabase: Option<identity::Supabase>,
 }
@@ -135,6 +136,7 @@ impl App {
         Ok(Self {
             pool,
             storage: files::Storage::from_env()?,
+            changes: tokio::sync::broadcast::Sender::new(128),
             supabase: identity::Supabase::from_env()?,
             admin: admin.map(|s| Sha256::digest(s.as_bytes()).into()),
         })
@@ -172,7 +174,12 @@ pub fn router(app: Option<App>) -> Router {
 
 /// Gate every transport at the same transaction boundary.
 pub async fn call(app: &App, token: &str, op: &str, args: Value) -> Result<Value> {
+    dispatch(app, token, op, args).await.map(|(value, _)| value)
+}
+
+async fn dispatch(app: &App, token: &str, op: &str, args: Value) -> Result<(Value, Actor)> {
     let (mut tx, actor) = authenticate(app, token).await?;
+    let mut changed = None;
     actor.check_permission(op)?;
     let result = match op {
         "list_channels" => identity::list(&mut tx, &actor).await?,
@@ -207,13 +214,22 @@ pub async fn call(app: &App, token: &str, op: &str, args: Value) -> Result<Value
                 }
                 "upload_artifact" | "finalize_artifact" | "update_channel" | "post_message"
                 | "create_idea" | "update_idea" | "link_ideas" | "record_experiment"
-                | "handoff" => write(app, &mut tx, &actor, channel, op, &args).await?,
+                | "handoff" => {
+                    let (value, fresh) = write(app, &mut tx, &actor, channel, op, &args).await?;
+                    if fresh {
+                        changed = Some(channel.to_owned());
+                    }
+                    value
+                }
                 _ => return Err(Error::not_found()),
             }
         }
     };
     tx.commit().await?;
-    Ok(result)
+    if let Some(channel) = changed {
+        app.notify(&actor.workspace_id, Some(channel));
+    }
+    Ok((result, actor))
 }
 
 async fn write(
@@ -223,7 +239,7 @@ async fn write(
     channel: &str,
     op: &str,
     args: &Value,
-) -> Result<Value> {
+) -> Result<(Value, bool)> {
     let key = required(args, "idempotency_key", 160)?;
     let mut canonical = args.clone();
     canonical.sort_all_objects();
@@ -240,7 +256,7 @@ async fn write(
         if old != digest {
             return Err(Error::conflict("key_conflict"));
         }
-        return Ok(result);
+        return Ok((result, false));
     }
     let result = match op {
         "upload_artifact" | "finalize_artifact" => {
@@ -266,5 +282,5 @@ async fn write(
     .await?;
     sqlx::query("INSERT INTO receipts(actor_id,operation,key,channel_id,cursor,digest) VALUES ($1,$2,$3,$4,$5,$6)")
         .bind(&actor.id).bind(op).bind(key).bind(channel).bind(cursor).bind(digest).execute(&mut *db).await?;
-    Ok(result)
+    Ok((result, true))
 }

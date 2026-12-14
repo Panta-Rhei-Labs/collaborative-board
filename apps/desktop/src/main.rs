@@ -76,7 +76,7 @@ enum Msg {
     Theme,
     Reload,
     Poll,
-    Loaded(u64, Box<api::Result<Snapshot>>),
+    Loaded(u64, Box<api::Result<Option<Snapshot>>>),
     Written(u64, api::Result<Value>),
     Detail(u64, Box<api::Result<Idea>>),
     Channel(String),
@@ -146,6 +146,7 @@ struct Board {
     evidence: bool,
     generation: u64,
     loading: bool,
+    poll: Option<tokio::sync::oneshot::Sender<()>>,
     saving: bool,
     transfer: Option<iced::task::Handle>,
     error: String,
@@ -224,7 +225,18 @@ impl Board {
         let Some(api) = self.api.clone() else {
             return Task::none();
         };
-        self.loading = true;
+        self.poll = None;
+        let poll = if incremental {
+            self.directory.etag.clone().map(|tag| {
+                let (poll, cancel) = api::Poll::new(tag);
+                self.poll = Some(cancel);
+                poll
+            })
+        } else {
+            self.directory.etag = None;
+            None
+        };
+        self.loading = poll.is_none();
         self.generation += 1;
         let generation = self.generation;
         let cursor = self
@@ -234,11 +246,12 @@ impl Board {
             .filter(|_| incremental)
             .map(|c| c.cursor);
         Task::perform(
-            api.load(
+            api.refresh(
                 self.channel.clone(),
                 self.selected.clone(),
                 cursor,
                 self.offset,
+                poll,
             ),
             move |r| Msg::Loaded(generation, Box::new(r)),
         )
@@ -250,6 +263,7 @@ impl Board {
     ) -> Task<Msg> {
         self.generation += 1;
         let generation = self.generation;
+        self.poll = None;
         self.loading = false;
         self.saving = true;
         self.error.clear();
@@ -529,7 +543,7 @@ impl Board {
             Msg::Connected(..) | Msg::SignedOut(..) => {}
             Msg::Theme => self.dark = !self.dark,
             Msg::Reload => return self.reload(false),
-            Msg::Poll if !self.loading => {
+            Msg::Poll if !self.loading && self.poll.is_none() => {
                 self.notice.clear();
                 return self.reload(self.selected.is_empty() || self.project.detail.is_some());
             }
@@ -542,8 +556,18 @@ impl Board {
             }
             Msg::Loaded(generation, result) if generation == self.generation => {
                 self.loading = false;
+                self.poll = None;
+                if result.is_ok()
+                    && matches!(
+                        self.error.as_str(),
+                        api::OFFLINE | api::AUTH_BUSY | api::RATE_LIMITED
+                    )
+                {
+                    self.error.clear();
+                }
                 match *result {
-                    Ok(snapshot) => {
+                    Ok(None) => {}
+                    Ok(Some(snapshot)) => {
                         self.directory = snapshot.directory;
                         self.people = snapshot.people;
                         if !self.invite_agent.is_empty()
@@ -564,12 +588,6 @@ impl Board {
                                 .unwrap_or_default();
                             self.graph = graph::Layout::new(&project.ideas);
                             self.project = project;
-                        }
-                        if matches!(
-                            self.error.as_str(),
-                            api::OFFLINE | api::AUTH_BUSY | api::RATE_LIMITED
-                        ) {
-                            self.error.clear();
                         }
                     }
                     Err(error) => return self.session_error(error),
@@ -680,6 +698,7 @@ impl Board {
                 self.project.detail = None;
                 self.form = Form::None;
                 self.generation += 1;
+                self.poll = None;
                 self.loading = false;
                 if !self.selected.is_empty()
                     && let Some(api) = self.api.clone()
@@ -904,7 +923,7 @@ mod tests {
             people: vec![],
             project: None,
         };
-        let _ = app.update(Msg::Loaded(generation, Box::new(Ok(old))));
+        let _ = app.update(Msg::Loaded(generation, Box::new(Ok(Some(old)))));
         let _ = app.update(Msg::Written(generation, Ok(json!({"id":"old"}))));
         assert!(app.directory.actor.id.is_empty());
         assert!(
@@ -913,6 +932,29 @@ mod tests {
                 && app.invite.is_empty()
                 && app.notice.is_empty()
         );
+    }
+
+    #[test]
+    fn background_wait_never_blocks_an_explicit_refresh_or_overwrites_a_newer_result() {
+        let mut app = Board {
+            api: Some(Api::new("http://127.0.0.1:3300", "test").unwrap()),
+            compose: "draft".into(),
+            ..Board::default()
+        };
+        app.directory.etag = Some("first".into());
+        let _waiting = app.update(Msg::Poll);
+        assert!(app.poll.is_some() && !app.loading);
+        let generation = app.generation;
+        let _ = app.update(Msg::Poll);
+        assert_eq!(app.generation, generation);
+        let _refresh = app.update(Msg::Reload);
+        assert!(app.poll.is_none() && app.loading);
+        let _ = app.update(Msg::Loaded(
+            generation,
+            Box::new(Err(api::UNAUTHORIZED.into())),
+        ));
+        assert!(app.api.is_some() && app.loading);
+        assert_eq!(app.compose, "draft");
     }
 
     #[test]

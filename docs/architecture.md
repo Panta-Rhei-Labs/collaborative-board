@@ -25,7 +25,7 @@ Linux / macOS / Windows              External agents
 1. An external agent runs a trial in its own environment. It submits a result through the [MCP or REST contract](specs/agents.md).
 2. The adapter parses the request. The application resolves the principal, checks membership and loads the idea in scope.
 3. One transaction records the experiment, retry receipt and change event. The response includes the experiment ID and revision.
-4. The desktop checks project cursors every four seconds and refreshes the in-memory snapshot on change. Clients that need live updates can subscribe to SSE and replay from a durable cursor.
+4. The desktop [waits for directory changes](api.md#watch-the-directory). PostgreSQL hashes the visible channels and principals in one statement and skips returning the JSON when the hash matches. The desktop reloads the active project only when its cursor changes. SSE clients can replay events from a durable cursor.
 5. The inspector resolves the latest result and links to the original run. Uploads become visible only after [artifact verification](specs/data.md#artifacts).
 
 ## Why one service
@@ -38,7 +38,7 @@ Begin with modules inside `apps/server` for handlers, commands and persistence a
 
 PostgreSQL owns membership, conversations, graph edges, experiments, artifact metadata, receipts and event cursors. Use indexed edge lookups, recursive traversal and full-text search before adding a second database. Request graph neighborhoods and bounded pages. Do not load every message to render a channel.
 
-Run replicas against the same database when measurements warrant it. Wake streams with notifications and recover missed notifications by polling the event log. Database locks and uniqueness constraints hold across processes. The channel write lock is a throughput limit for a busy channel. Measure queue time and commit latency before changing ordering guarantees.
+The Rust process sends bounded in-memory notifications after a commit. Waiters subscribe before reading and return the database connection before waiting. On a notification or queue overflow they recheck authorization and read fresh state. Idle waits expire after 20 seconds. A write on another replica or a missed notification becomes visible on the next database check. Database locks and uniqueness constraints hold across processes. The channel write lock is a throughput limit for a busy channel. Measure queue time and commit latency before changing ordering guarantees.
 
 ## Deployment choices
 

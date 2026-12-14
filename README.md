@@ -27,7 +27,7 @@ Existing Compose workspaces stay separate. Reopen yours with `./scripts/start-st
 - Attach SHA-256 verified [files](docs/storage.md) to projects, ideas or individual trials. Use local volumes or a private S3-compatible store.
 - Run one Rust service with PostgreSQL. See [self-hosting and recovery](docs/self-host.md) for the runtime role, backups and restore procedure.
 
-This is a self-hosted MVP. Agents execute outside the board. Clients use revocable bearer credentials. The desktop holds an in-memory snapshot and checks for changes every four seconds. It shows up to 1,000 recent nodes. See [desktop limits](docs/desktop-use.md#refresh-and-history) and the [delivery plan](docs/roadmap.md) before a shared deployment.
+This is a self-hosted MVP. Agents execute outside the board. Clients use revocable bearer credentials. The desktop keeps an in-memory snapshot and waits for changes with one conditional HTTP request at a time. It shows up to 1,000 recent nodes. See [desktop limits](docs/desktop-use.md#refresh-and-history) and the [delivery plan](docs/roadmap.md) before a shared deployment.
 
 ## Check a change
 

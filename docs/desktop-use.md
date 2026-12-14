@@ -54,6 +54,8 @@ Outside a text field, use the up and down arrows to cycle through ideas. Escape 
 
 ## Refresh and history
 
-The client checks channel cursors every four seconds. It reloads the current project when the cursor changes. **Refresh** requests a new snapshot immediately. During a connection failure, the last snapshot stays visible until reconnection or sign-out. A revoked session returns to sign-in.
+The desktop checks for updates on a four-second timer. Only one background request can be in flight. On an unchanged board the server holds it for up to 20 seconds and returns an empty response. A local project or membership change wakes the request early. The desktop updates the directory and reloads the active project when its cursor changes. Older servers use separate channel and people requests every four seconds.
+
+**Refresh** cancels a pending wait and requests a new snapshot immediately. During a connection failure, the last snapshot stays visible until reconnection or sign-out. A revoked session returns to sign-in.
 
 Channel chat pages contain up to 100 posts. The graph loads up to 1,000 recent ideas. Project and idea views each load their 100 most recent files independently. The inspector shows recent messages, handoffs and trials. Use the paginated API for earlier evidence. The [desktop performance trial](specs/desktop.md) remains a separate release check.
