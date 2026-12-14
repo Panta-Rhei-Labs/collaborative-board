@@ -1,6 +1,6 @@
 # Production backend
 
-Start feature branches from `develop` and target it in pull requests. Promote reviewed changes with a pull request from `develop` to `main`. Keep both branches in sync after promotion. The [Check workflow](../.github/workflows/check.yml) runs on pull requests and pushes to both branches. Only a push to `main` or a manual run on its current tip can deploy after the full test matrix passes.
+Start feature branches from `develop` and target it in pull requests. Promote reviewed changes with a pull request from `develop` to `main`. Keep both branches in sync after promotion. The [Check workflow](../.github/workflows/check.yml) runs Linux, Windows and macOS checks on pull requests. A push to `main` or a manual run on its current tip deploys after Linux and Windows pass. A macOS runner shortage cannot stall the Linux server rollout.
 
 ## Service setup
 
@@ -30,5 +30,5 @@ For a failed rollout, inspect the failed deployment and retain the last healthy 
 
 1. Set the public repository variables `BOARD_URL`, `BOARD_SUPABASE_URL` and `BOARD_SUPABASE_PUBLISHABLE_KEY`. These values ship in the desktop executable. Never use a secret or service-role key.
 2. Review the workspace version in `Cargo.toml` and update `Cargo.lock` with each version bump. Check the native build artifacts from the promotion PR. They expire after seven days.
-3. After promotion, run **Actions → Check → Run workflow** on `main` with the release box selected. This reruns checks and deployment, builds the [desktop archives](desktop-use.md#install-a-release), stages a draft release with SHA-256 checksums and pushes the versioned server image to `ghcr.io/panta-rhei-labs/collaborative-board`. Ordinary pushes deploy without publishing packages.
+3. After promotion, run **Actions → Check → Run workflow** on `main` with the release box selected. Leave **Include Apple silicon** enabled for all three platforms. Clear it to build only Linux and Windows when macOS runners are unavailable. This reruns checks and deployment, builds the [desktop archives](desktop-use.md#install-a-release), stages a draft release with SHA-256 checksums and pushes the versioned server image to `ghcr.io/panta-rhei-labs/collaborative-board`. Ordinary pushes deploy without publishing packages.
 4. Check the package visibility, image revision, download integrity, sign-in and file access before publishing the draft. A draft is created before the image push, so inspect both if a run fails. Never overwrite a published version.
