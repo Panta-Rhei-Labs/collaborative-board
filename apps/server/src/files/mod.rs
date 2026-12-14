@@ -1,4 +1,5 @@
 //! Artifact metadata and authenticated content exchange. No public object URLs.
+mod cleanup;
 mod content;
 mod storage;
 

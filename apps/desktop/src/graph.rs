@@ -27,11 +27,17 @@ const BOLD: Font = Font {
 pub struct Layout {
     nodes: Vec<Point>,
     edges: Vec<(usize, usize, bool)>,
+    focus: Option<(Point, Point)>,
     background: canvas::Cache,
     last_view: Cell<Option<(Vector, f32, Color, bool)>>,
 }
 
 impl Layout {
+    pub fn focus(&mut self, ideas: &[Idea], source: &str, target: &str) {
+        let point = |id: &str| ideas.iter().position(|i| i.id == id).map(|i| self.nodes[i]);
+        self.focus = point(source).zip(point(target));
+    }
+
     pub fn new(ideas: &[Idea]) -> Self {
         let ids: HashMap<_, _> = ideas
             .iter()
@@ -94,7 +100,9 @@ impl Layout {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Camera {
+    focused: Option<(Point, Point)>,
     delta: Vector,
     zoom: f32,
     drag: Option<Point>,
@@ -103,6 +111,7 @@ pub struct Camera {
 impl Default for Camera {
     fn default() -> Self {
         Self {
+            focused: None,
             delta: Vector::ZERO,
             zoom: 1.,
             drag: None,
@@ -111,6 +120,26 @@ impl Default for Camera {
 }
 
 impl Camera {
+    fn fit_link(&mut self, focus: Option<(Point, Point)>, bounds: Size) {
+        if self.focused == focus {
+            return;
+        }
+        self.focused = focus;
+        let Some((a, b)) = focus else { return };
+        let span = Size::new(
+            (a.x - b.x).abs() + WIDTH + 40.,
+            (a.y - b.y).abs() + HEIGHT + GAP,
+        );
+        let center = Point::new((a.x + b.x + WIDTH) / 2., (a.y + b.y + HEIGHT) / 2.);
+        self.zoom = 1.;
+        let fit = (bounds.width / span.width).min(bounds.height / span.height);
+        self.zoom = (fit / self.scale(bounds)).clamp(0.02, 1.);
+        self.delta = Point::new(bounds.width / 2., bounds.height / 2.)
+            - Self::origin(bounds)
+            - Vector::new(center.x, center.y) * self.scale(bounds);
+        self.drag = None;
+    }
+
     // Fit a fork and merge on short displays without shrinking large graphs to fit.
     fn scale(&self, bounds: Size) -> f32 {
         self.zoom * (bounds.height / THREE_ROWS).clamp(0.85, 1.)
@@ -240,15 +269,16 @@ fn card(frame: &mut Frame, rect: Rectangle, zoom: f32, idea: &Idea, theme: &Them
 pub struct Graph<'a>(pub &'a Board);
 
 impl canvas::Program<Msg> for Graph<'_> {
-    type State = Camera;
+    type State = Cell<Camera>;
 
     fn update(
         &self,
-        state: &mut Camera,
+        state: &mut Self::State,
         event: &Event,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<Action<Msg>> {
+        let state = state.get_mut();
         if matches!(
             event,
             Event::Mouse(mouse::Event::ButtonReleased(_) | mouse::Event::CursorLeft)
@@ -294,10 +324,11 @@ impl canvas::Program<Msg> for Graph<'_> {
 
     fn mouse_interaction(
         &self,
-        state: &Camera,
+        state: &Self::State,
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
+        let state = state.get();
         if let Some(point) = cursor.position_in(bounds) {
             if state.drag.is_some() {
                 mouse::Interaction::Grabbing
@@ -319,7 +350,7 @@ impl canvas::Program<Msg> for Graph<'_> {
 
     fn draw(
         &self,
-        state: &Camera,
+        state: &Self::State,
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
@@ -329,6 +360,10 @@ impl canvas::Program<Msg> for Graph<'_> {
         // The layout owns the cache, so a new snapshot also discards its geometry.
         // Iced invalidates on resize. Owners may refresh independently of ideas.
         let graph = &self.0.graph;
+        let mut camera = state.get();
+        camera.fit_link(graph.focus, bounds.size());
+        state.set(camera);
+        let state = &camera;
         let zoom = state.scale(bounds.size());
         let visible = || {
             self.0
@@ -342,7 +377,7 @@ impl canvas::Program<Msg> for Graph<'_> {
                         .then_some((idea, rect))
                 })
         };
-        let view = Some((state.delta, state.zoom, p.text, self.0.evidence));
+        let view = Some((state.delta, state.zoom, p.text, self.0.hide_evidence));
         if graph.last_view.replace(view) != view {
             graph.background.clear();
         }
@@ -367,7 +402,7 @@ impl canvas::Program<Msg> for Graph<'_> {
             });
             frame.fill(&dots, grid);
             for &(parent, child, lineage) in &graph.edges {
-                if !lineage && !self.0.evidence {
+                if !lineage && self.0.hide_evidence {
                     continue;
                 }
                 let from = state.rect(graph.nodes[parent], bounds.size());
@@ -385,7 +420,7 @@ impl canvas::Program<Msg> for Graph<'_> {
                     } else {
                         iced::color!(0x747474)
                     })
-                    .with_width(1.2);
+                    .with_width(2.);
                 let edge = if lineage {
                     let mid = (from.y + from.height + to.y) / 2.;
                     Path::new(|path| {
@@ -399,14 +434,34 @@ impl canvas::Program<Msg> for Graph<'_> {
                             path.arc_to(b, tip, radius);
                         }
                         path.line_to(tip);
-                        let arrow = 4. * zoom.clamp(0.6, 1.25);
+                        let arrow = 6. * zoom.clamp(0.75, 1.25);
                         path.line_to(tip + Vector::new(-arrow, -arrow));
                         path.move_to(tip);
                         path.line_to(tip + Vector::new(arrow, -arrow));
                     })
                 } else {
                     stroke.line_dash.segments = &[5., 5.];
-                    Path::line(from.center(), to.center())
+                    // Same-row evidence must stay visible even with cards between endpoints.
+                    if from.y == to.y {
+                        let y = from.y + from.height;
+                        let bend = y + 17. * zoom;
+                        Path::new(|p| {
+                            p.move_to(Point::new(from.center_x(), y));
+                            p.line_to(Point::new(from.center_x(), bend));
+                            p.line_to(Point::new(to.center_x(), bend));
+                            p.line_to(Point::new(to.center_x(), y));
+                        })
+                    } else {
+                        let (top, bottom) = if from.y < to.y {
+                            (from, to)
+                        } else {
+                            (to, from)
+                        };
+                        Path::line(
+                            Point::new(top.center_x() + 24. * zoom, top.y + top.height),
+                            Point::new(bottom.center_x() + 24. * zoom, bottom.y),
+                        )
+                    }
                 };
                 frame.stroke(&edge, stroke);
             }
@@ -467,6 +522,25 @@ mod tests {
         assert_eq!(short("A\tB\nC", 5), "A B C");
         assert_eq!(short("A実験", 3), "A実…");
         assert_eq!(short("A実験", 5), "A実験");
+    }
+
+    #[test]
+    fn fit_includes_both_endpoints_even_after_panning() {
+        let mut camera = Camera {
+            delta: Vector::new(900., -120.),
+            ..Camera::default()
+        };
+        let a = Point::new(-950., 26.);
+        let b = Point::new(430., 714.);
+        let size = Size::new(450., 380.);
+        camera.fit_link(Some((a, b)), size);
+        for point in [a, b] {
+            assert!(
+                camera
+                    .rect(point, size)
+                    .is_within(&Rectangle::with_size(size))
+            );
+        }
     }
 
     #[test]

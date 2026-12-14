@@ -177,8 +177,16 @@ pub async fn page(db: &mut Db, actor: &Actor, id: &str, args: &Value) -> Result<
         return Ok(json!({"cursor":head,"items":[]}));
     }
     let limit = if args["_stream"] == true { 1i64 } else { 100 };
-    let mut items:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('actor_id',actor_id,'operation',operation,'result',result,'cursor',cursor,'created_at',created_at) FROM events WHERE channel_id=$1 AND cursor>$2 ORDER BY cursor LIMIT $3")
-        .bind(id).bind(after).bind(limit).fetch_all(db).await?;
+    let mut items: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('actor_id',actor_id,'reported_subagent',reported_subagent,
+            'operation',operation,'result',result,'cursor',cursor,'created_at',created_at)
+         FROM events WHERE channel_id=$1 AND cursor>$2 ORDER BY cursor LIMIT $3",
+    )
+    .bind(id)
+    .bind(after)
+    .bind(limit)
+    .fetch_all(db)
+    .await?;
     // Preserve cursor continuity without disclosing unverified file metadata.
     for event in &mut items {
         if event["operation"] == "upload_artifact"
@@ -186,6 +194,7 @@ pub async fn page(db: &mut Db, actor: &Actor, id: &str, args: &Value) -> Result<
             && event["actor_id"] != actor.id
         {
             event["result"] = Value::Null;
+            event["reported_subagent"] = Value::Null;
         }
     }
     let cursor = items

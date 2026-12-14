@@ -79,6 +79,13 @@ impl Storage {
         Ok(())
     }
 
+    pub(super) async fn remove(&self, path: &Path) -> Result<()> {
+        match timeout(IO_TIMEOUT, self.0.delete(path)).await {
+            Ok(Ok(()) | Err(object_store::Error::NotFound { .. })) => Ok(()),
+            _ => Err(Error::internal()),
+        }
+    }
+
     pub(super) async fn verified(&self, path: &Path, size: i64, digest: &str) -> Result<Bytes> {
         timeout(IO_TIMEOUT, async {
             let object = self.0.get(path).await.map_err(|_| Error::internal())?;
@@ -116,6 +123,22 @@ mod tests {
         ] {
             assert!(allow_local_http(url).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn cleanup_retries_after_a_lost_acknowledgement() {
+        let storage = Storage(Arc::new(object_store::memory::InMemory::new()));
+        let path = Path::from("workspace/project/file");
+        storage
+            .put(&path, Bytes::from_static(b"result"))
+            .await
+            .unwrap();
+        storage.remove(&path).await.unwrap();
+        storage.remove(&path).await.unwrap();
+        assert!(matches!(
+            storage.0.head(&path).await,
+            Err(object_store::Error::NotFound { .. })
+        ));
     }
 
     #[tokio::test]

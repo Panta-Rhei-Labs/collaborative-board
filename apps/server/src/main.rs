@@ -26,10 +26,22 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     return Ok(());
                 }
             }
-            sqlx::query("SELECT id FROM channels LIMIT 0")
-                .execute(&pool)
-                .await
-                .map_err(|_| "run migrations and check database grants")?;
+            let ready: bool = sqlx::query_scalar(
+                "SELECT has_table_privilege('channels', 'DELETE')
+                    AND has_table_privilege('pending_object_deletions', 'SELECT')
+                    AND has_table_privilege('pending_object_deletions', 'INSERT')
+                    AND has_table_privilege('pending_object_deletions', 'DELETE')
+                    AND has_column_privilege('idea_cards', 'creator_id', 'SELECT')
+                    AND has_column_privilege('idea_cards', 'reported_subagent', 'SELECT')
+                    AND has_column_privilege('messages', 'reported_subagent', 'SELECT')
+                    AND has_column_privilege('events', 'reported_subagent', 'SELECT')",
+            )
+            .fetch_one(&pool)
+            .await
+            .map_err(|_| "run migrations and check database grants")?;
+            if !ready {
+                return Err("missing board runtime grants".into());
+            }
             Some(
                 App::new(pool, env::var("BOARD_ADMIN_TOKEN").ok())
                     .map_err(|e| io::Error::other(e.code))?,
@@ -47,6 +59,9 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         TcpListener::bind(env::var("BOARD_BIND").unwrap_or_else(|_| "127.0.0.1:3000".to_owned()))
             .await?;
     eprintln!("Listening on http://{}", listener.local_addr()?);
+    if let Some(app) = &app {
+        app.start_cleanup();
+    }
     let shutdown_pool = app.as_ref().map(|app| app.pool.clone());
     axum::serve(listener, router(app))
         .with_graceful_shutdown(async move {

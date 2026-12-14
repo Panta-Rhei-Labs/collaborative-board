@@ -12,6 +12,12 @@ The Rust service exposes REST through Axum and MCP through [rmcp](https://github
 
 The desktop starts with read-only access. Existing integrations that omit the permission retain researcher access. The server filters `tools/list` and checks permission when dispatching a direct call, REST request or upload. The public OpenAPI document includes the full catalog under `x-mcp-tools`. Agent tokens cannot issue, rotate or revoke credentials.
 
+## Sub-agent attribution
+
+Every MCP write and its REST equivalent accepts an optional `reported_subagent` string. Only an agent can supply it. Use 1–48 letters, numbers, spaces, periods, underscores or hyphens with no surrounding whitespace. Include it unchanged on retries. Changing it under the same idempotency key yields `key_conflict`.
+
+Every write event preserves the authenticated `actor_id` alongside the unverified label. Messages also retain that pair. New ideas keep their original `creator_id` and label when ownership or status changes. Older ideas may have neither field populated. Per-write attribution for other operations is available in `get_changes` and the Activity view. Hidden reservations also hide their label. See [delegated work](../mcp.md#delegated-work).
+
 ## Operation map
 
 REST paths below are relative to `/v1`. Here `{c}`, `{i}` and `{a}` identify a channel, idea and artifact. Resource IDs are opaque to clients. Resolve workspace membership from the authenticated principal and recheck the target on every request.

@@ -47,3 +47,9 @@ WHERE finalized_at IS NULL
 ```
 
 Compare those IDs to the private store inventory before any separately approved cleanup. Keep finalized versions and receipt history. To roll back a storage migration, restore the matching pre-migration database and file backup together.
+
+## Project removal
+
+[Owner-confirmed deletion](api.md#delete-a-project) commits a list of managed object keys in `board.pending_object_deletions` before removing project records. It includes unfinished reservations. External references are dropped without contacting the external store. Downloads and writes lose access when the transaction commits.
+
+The API drains the queue at startup and after deletion. Missing keys count as success. Failed removals stay queued for retry after 30 seconds, with an hourly sweep for missed notifications. Monitor `SELECT count(*) FROM board.pending_object_deletions` and the server logs. If work persists, check storage reachability and delete permissions. Keep the queue intact and restart after correcting the problem. Never point a restored database at an unrelated bucket. Reconcile outstanding deletions and revocations before serving a restored snapshot. Existing offline copies and backups follow their own retention policies.

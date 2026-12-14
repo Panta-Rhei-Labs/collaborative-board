@@ -26,6 +26,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct App {
     pub pool: PgPool,
     pub storage: files::Storage,
+    cleanup: std::sync::Arc<tokio::sync::Notify>,
     changes: tokio::sync::broadcast::Sender<streams::Change>,
     admin: Option<[u8; 32]>,
     supabase: Option<identity::Supabase>,
@@ -136,6 +137,7 @@ impl App {
         Ok(Self {
             pool,
             storage: files::Storage::from_env()?,
+            cleanup: Default::default(),
             changes: tokio::sync::broadcast::Sender::new(128),
             supabase: identity::Supabase::from_env()?,
             admin: admin.map(|s| Sha256::digest(s.as_bytes()).into()),
@@ -241,6 +243,21 @@ async fn write(
     args: &Value,
 ) -> Result<(Value, bool)> {
     let key = required(args, "idempotency_key", 160)?;
+    let reported = match &args["reported_subagent"] {
+        Value::Null => None,
+        _ if actor.role != "agent" => return Err(Error::forbidden()),
+        Value::String(name)
+            if name.trim() == name
+                && !name.is_empty()
+                && name.chars().count() <= 48
+                && name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || " ._-".contains(c)) =>
+        {
+            Some(name.as_str())
+        }
+        _ => return Err(Error::bad("invalid_subagent")),
+    };
     let mut canonical = args.clone();
     canonical.sort_all_objects();
     let digest =
@@ -271,13 +288,14 @@ async fn write(
             .fetch_one(&mut *db)
             .await?;
     sqlx::query(
-        "INSERT INTO events(channel_id,cursor,actor_id,operation,result) VALUES ($1,$2,$3,$4,$5)",
+        "INSERT INTO events(channel_id,cursor,actor_id,operation,result,reported_subagent) VALUES ($1,$2,$3,$4,$5,$6)",
     )
     .bind(channel)
     .bind(cursor)
     .bind(&actor.id)
     .bind(op)
     .bind(&result)
+    .bind(reported)
     .execute(&mut *db)
     .await?;
     sqlx::query("INSERT INTO receipts(actor_id,operation,key,channel_id,cursor,digest) VALUES ($1,$2,$3,$4,$5,$6)")
