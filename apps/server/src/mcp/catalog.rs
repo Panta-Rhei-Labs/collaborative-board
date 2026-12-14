@@ -19,9 +19,18 @@ macro_rules! operation {
         #[derive(JsonSchema, Deserialize, Serialize)]
         #[serde(deny_unknown_fields)]
         struct Input { $( $field: $ty, )* }
-        let tool = Tool::new($name, $description, serde_json::Map::new())
+        let mut tool = Tool::new($name, $description, serde_json::Map::new())
             .with_input_schema::<Input>();
         let write = tool.input_schema.get("properties").is_some_and(|props| props.get("idempotency_key").is_some());
+        if write {
+            let schema = std::sync::Arc::make_mut(&mut tool.input_schema);
+            let label = schema.get_mut("properties")
+                .and_then(|fields| fields.get_mut("reported_subagent"))
+                .expect("all write schemas must declare reported_subagent");
+            label["description"] = "Optional self-reported sub-agent name. Does not change authenticated identity or permissions.".into();
+            label["minLength"] = 1.into();
+            label["maxLength"] = 48.into();
+        }
         Operation {
             tool: tool.with_annotations(ToolAnnotations::new().read_only(!write).idempotent(true)),
             accepts: |input| Input::deserialize(input).is_ok(),
@@ -103,25 +112,25 @@ pub(super) static CATALOG: LazyLock<Vec<Operation>> = LazyLock::new(|| {
         }),
         operation!("create_idea", "Open a thread. Each lineage link points to an existing parent idea.", {
             channel_id: String, title: String, hypothesis: String, links: Option<Vec<Link>>,
-            idempotency_key: String,
+            idempotency_key: String, reported_subagent: Option<String>,
         }),
         operation!("update_idea", "Update an idea's hypothesis or status at the revision returned by get_idea.", {
             idea_id: String, expected_revision: u64, hypothesis: Option<String>, status: Option<Status>,
-            idempotency_key: String,
+            idempotency_key: String, reported_subagent: Option<String>,
         }),
         operation!("link_ideas", "Assert that idea_id bears relation to object_id. Lineage uses child as subject, parent as object.", {
-            idea_id: String, relation: Relation, object_id: String, idempotency_key: String,
+            idea_id: String, relation: Relation, object_id: String, idempotency_key: String, reported_subagent: Option<String>,
         }),
         operation!("post_message", "Post to a project or reply in an idea thread.", {
-            channel_id: String, idea_id: Option<String>, body: String, idempotency_key: String,
+            channel_id: String, idea_id: Option<String>, body: String, idempotency_key: String, reported_subagent: Option<String>,
         }),
         operation!("record_experiment", "Record the outcome of an external run. Include units for every metric.", {
             idea_id: String, summary: String, outcome: Outcome, metrics: Option<Vec<Metric>>,
-            source_revision: Option<String>, idempotency_key: String,
+            source_revision: Option<String>, idempotency_key: String, reported_subagent: Option<String>,
         }),
         operation!("handoff", "Transfer an idea to a principal with evidence and a proposed next action. This does not start a job.", {
             idea_id: String, recipient_id: String, expected_revision: u64, question: String,
-            next_action: String, source_ids: Vec<String>, idempotency_key: String,
+            next_action: String, source_ids: Vec<String>, idempotency_key: String, reported_subagent: Option<String>,
         }),
         operation!("list_artifacts", "List files in a project, idea or experiment. Use shared to select project-wide files.", {
             channel_id: String, idea_id: Option<String>, experiment_id: Option<String>,
@@ -130,10 +139,10 @@ pub(super) static CATALOG: LazyLock<Vec<Operation>> = LazyLock::new(|| {
         operation!("upload_artifact", "Reserve an upload with byte size and SHA-256, or register an external_uri. PUT bytes to /v1/artifacts/{id}/content before finalizing.", {
             channel_id: String, idea_id: Option<String>, experiment_id: Option<String>,
             filename: String, size: Option<u64>, sha256: Option<String>, media_type: Option<String>,
-            external_uri: Option<String>, external_revision: Option<String>, idempotency_key: String,
+            external_uri: Option<String>, external_revision: Option<String>, idempotency_key: String, reported_subagent: Option<String>,
         }),
         operation!("finalize_artifact", "Verify an uploaded file and publish its immutable version.", {
-            artifact_id: String, idempotency_key: String,
+            artifact_id: String, idempotency_key: String, reported_subagent: Option<String>,
         }),
         operation!("get_artifact", "Read artifact metadata. Retrieve stored bytes via authenticated GET /v1/artifacts/{id}/content.", {
             artifact_id: String,
@@ -170,7 +179,13 @@ mod tests {
                 Some(true)
             );
         }
-        for name in ["create_workspace", "create_channel", "invite", "revoke"] {
+        for name in [
+            "create_workspace",
+            "create_channel",
+            "invite",
+            "revoke",
+            "delete_project",
+        ] {
             assert!(find(name).is_none());
         }
     }

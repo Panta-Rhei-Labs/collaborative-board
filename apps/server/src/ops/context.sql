@@ -44,10 +44,11 @@ SELECT (SELECT cursor FROM channels WHERE id=$1),
                             'outcome',outcome,'summary',summary,'metrics',metrics)
                         FROM experiments WHERE id=p.id)
            WHEN 3 THEN (SELECT jsonb_build_object('section','ideas','id',id,'title',title,
+                            'creator_id',creator_id,'reported_subagent',reported_subagent,
                             'status',status,'hypothesis',hypothesis,'revision',revision,'links',links)
                         FROM idea_cards WHERE id=p.id)
            WHEN 4 THEN (SELECT jsonb_build_object('section','messages','id',id,'idea_id',idea_id,
-                            'actor_id',actor_id,'body',body)
+                            'actor_id',actor_id,'reported_subagent',reported_subagent,'body',body)
                         FROM messages WHERE id=p.id)
        END ORDER BY priority, stamp DESC, id DESC), '[]'::jsonb)
 FROM page p

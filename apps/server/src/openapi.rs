@@ -170,7 +170,7 @@ fn operation(name: &str, summary: &str, method: &str, path: &str, mut schema: Va
             }
             parameters.push(parameter);
         }
-    } else if method == "post" || method == "patch" {
+    } else if matches!(method, "post" | "patch") || name == "delete_project" {
         schema["properties"] = Value::Object(fields);
         schema["required"] = Value::Array(required);
         match name {
@@ -246,6 +246,14 @@ fn administration(paths: &mut Value) {
         json!({"type":"object","required":["name"],"properties":{"name":text,"context":{"type":"string"}}}),
     );
     let channel = "/v1/channels/{channel_id}";
+    paths[channel]["delete"] = operation(
+        "delete_project",
+        "Permanently delete a project as owner and queue its stored files for removal.",
+        "delete",
+        channel,
+        json!({"type":"object","additionalProperties":false,"required":["confirm_name","expected_cursor"],
+            "properties":{"confirm_name":text,"expected_cursor":{"type":"integer","minimum":0}}}),
+    );
     paths[channel]["patch"] = operation(
         "update_channel",
         "Update project context as owner at the expected cursor.",
@@ -358,7 +366,9 @@ mod tests {
         for tool in crate::mcp::tools() {
             assert!(operations.contains(tool.name.as_ref()));
         }
-        assert_eq!(operations.len(), 31);
+        assert_eq!(operations.len(), 32);
+        assert!(operations.contains("delete_project"));
+        assert!(crate::mcp::tools().all(|t| t.name != "delete_project"));
         assert_eq!(doc["x-mcp-tools"].as_array().unwrap().len(), SHARED.len());
         for tool in doc["x-mcp-tools"].as_array().unwrap() {
             assert_eq!(tool["inputSchema"]["type"], "object");

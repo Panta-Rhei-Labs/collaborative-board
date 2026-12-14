@@ -83,9 +83,10 @@ pub(super) async fn create(db: &mut Db, scope: &Scope<'_>, args: &Value) -> Resu
         _ => return Err(Error::bad("invalid_links")),
     };
     let idea:String = sqlx::query_scalar(
-        "INSERT INTO ideas (channel_id,owner_id,title,hypothesis) VALUES ($1,$2,$3,$4) RETURNING id"
+        "INSERT INTO ideas (channel_id,owner_id,title,hypothesis,creator_id,reported_subagent) VALUES ($1,$2,$3,$4,$2,$5) RETURNING id"
     ).bind(scope.channel).bind(&scope.actor.id)
         .bind(required(args,"title",240)?).bind(required(args,"hypothesis",8192)?)
+        .bind(args["reported_subagent"].as_str())
         .fetch_one(&mut *db).await?;
     for link in links {
         insert_link(db, scope, &idea, link).await?;

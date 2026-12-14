@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from pathlib import Path
 from urllib.parse import urlsplit
 
 
@@ -401,11 +402,131 @@ def reserve(
 
 
 class Files(Board):
+    def test_delete_racing_post(self) -> None:
+        """A successful post invalidates the confirmation or loses to deletion."""
+        start = threading.Barrier(2, timeout=10)
+
+        def post() -> dict:
+            start.wait()
+            return self.owner.api(
+                self.path + "/messages", {"body": "Latest"}, status=(200, 201, 404)
+            )
+
+        with ThreadPoolExecutor(1) as workers:
+            writer = workers.submit(post)
+            start.wait()
+            deletion = self.owner.api(
+                self.path,
+                {"confirm_name": PROJECT["name"], "expected_cursor": 0},
+                method="DELETE",
+                status=(200, 409),
+            )
+            message = writer.result()
+        if deletion.get("deleted"):
+            self.assertEqual(message["error"], "not_found")
+        else:
+            self.assertEqual(deletion["error"], "stale_cursor")
+            self.assertIn("id", message)
+            self.assertEqual(self.owner.api("/channels")["items"][0]["cursor"], 1)
+
+    def test_permanent_project_deletion(self) -> None:
+        """Only the owner can remove a confirmed, unchanged project and its files."""
+        member = self.join_member(
+            self.owner.api(
+                "/principals",
+                {
+                    "name": "Scoped",
+                    "role": "member",
+                    "channel_id": self.channel,
+                },
+            )
+        )
+        confirm = {"confirm_name": PROJECT["name"], "expected_cursor": 0}
+        for caller in [member, self.a]:
+            caller.api(self.path, confirm, method="DELETE", status=(403,))
+        self.other.api(self.path, confirm, method="DELETE", status=(404,))
+        self.owner.api(
+            self.path,
+            confirm | {"confirm_name": "wrong"},
+            method="DELETE",
+            status=(400,),
+        )
+        first = self.a.api(self.path + "/ideas", {"title": "Base", "hypothesis": "H"})[
+            "id"
+        ]
+        second = self.a.api(
+            self.path + "/ideas",
+            {
+                "title": "Child",
+                "hypothesis": "H",
+                "links": [{"object_id": first, "relation": "derived_from"}],
+            },
+        )["id"]
+        self.a.api(self.path + "/messages", {"idea_id": first, "body": "Result"})
+        self.a.api(
+            f"/ideas/{second}/experiments", {"summary": "Done", "outcome": "completed"}
+        )
+        self.a.api(
+            f"/ideas/{first}/handoffs",
+            {
+                "recipient_id": self.owner.api("/channels")["actor"]["id"],
+                "question": "Next?",
+                "next_action": "Compare",
+                "source_ids": [first],
+                "expected_revision": 1,
+            },
+        )
+        file_id = reserve(self.a, self.path, "trial.txt", b"abc", idea_id=first)
+        content = f"/v1/artifacts/{file_id}/content"
+        with self.a.request("PUT", content, b"abc"):
+            pass
+        self.a.api(f"/artifacts/{file_id}/finalize", {})
+        reserve(self.a, self.path, "pending.txt", b"abc")
+        self.a.api(
+            self.path + "/artifacts",
+            {"filename": "external", "external_uri": "https://example.org/file"},
+        )
+        self.owner.api(self.path, confirm, method="DELETE", status=(409,))
+        with self.owner.request("GET", content) as response:
+            self.assertEqual(response.read(), b"abc")
+        confirm["expected_cursor"] = self.owner.api("/channels")["items"][0]["cursor"]
+        sibling = self.owner.api("/channels", {"name": "keep"})["id"]
+        result = self.owner.api(self.path, confirm, method="DELETE")
+        self.assertEqual(
+            result, {"id": self.channel, "deleted": True, "files_queued": 2}
+        )
+        self.owner.api(self.path, confirm, method="DELETE", status=(404,))
+        self.assertEqual(
+            [c["id"] for c in self.owner.api("/channels")["items"]], [sibling]
+        )
+        self.assertEqual(self.other.api("/channels")["items"][0]["id"], self.control)
+        for caller in [member, self.a]:
+            caller.api("/channels", status=(401,))
+        self.owner.api(f"/ideas/{first}", status=(404,))
+        self.owner.api(self.path + "/changes", status=(404,))
+        with self.owner.request("GET", content, status=(404,)):
+            pass
+        self.assertNotEqual(self.owner.api("/channels", PROJECT)["id"], self.channel)
+        if os.getenv("BOARD_STORAGE") and not os.getenv("BOARD_S3_BUCKET"):
+            key = (
+                Path(os.environ["BOARD_STORAGE"])
+                / self.owner.api("/channels")["actor"]["workspace_id"]
+                / self.channel
+                / file_id
+            )
+            for _ in range(50):
+                if not key.exists():
+                    break
+                time.sleep(0.1)
+            self.assertFalse(key.exists())
+
     def test_shared_and_private_versions(self) -> None:
         """M1/M3/M7. Broken uploads are invisible. Published bytes are immutable."""
         data = b"baseline = 72\n"
         file_id = reserve(self.owner, self.path, "baseline.toml", data)
-        self.assertNotIn("baseline.toml", json.dumps(self.a.api(self.path + "/changes")))
+        self.assertNotIn(
+            "baseline.toml", json.dumps(self.a.api(self.path + "/changes"))
+        )
         path = f"/artifacts/{file_id}"
         content = f"/v1{path}/content"
         with self.owner.request("PUT", content, b"baseline = 99\n", status=(400,)):
@@ -513,6 +634,75 @@ RESEARCH_TOOLS = CONTRIBUTOR_TOOLS | {
 
 
 class Collaboration(Board):
+    def test_subagent_claims(self) -> None:
+        """Labels identify work within the same authenticated, project-scoped agent."""
+        agent = MCP(self.a)
+        named = {"reported_subagent": "Forest tuner"}
+        idea = agent.tool(
+            "create_idea",
+            channel_id=self.channel,
+            title="Trees",
+            hypothesis="H",
+            idempotency_key="trees",
+            **named,
+        )
+        self.assertEqual(idea["creator_id"], self.a_id)
+        self.assertEqual(idea["reported_subagent"], "Forest tuner")
+        message = {
+            "reported_subagent": "Reviewer",
+            "body": "Measure recall",
+            "idea_id": idea["id"],
+        }
+        posted = self.a.api(self.path + "/messages", message, key="same")
+        self.assertEqual(
+            agent.tool(
+                "post_message",
+                channel_id=self.channel,
+                idempotency_key="same",
+                **message,
+            ),
+            posted,
+        )
+        agent.tool(
+            "post_message",
+            channel_id=self.channel,
+            idempotency_key="same",
+            error="key_conflict",
+            **(message | named),
+        )
+        self.assertEqual(posted["actor_id"], self.a_id)
+        self.assertEqual(posted["reported_subagent"], "Reviewer")
+        self.owner.api(self.path + "/messages", message, status=(403,))
+        for bad in ("", "bad\nname", "x" * 49, 3):
+            self.a.api(
+                self.path + "/messages",
+                message | {"reported_subagent": bad},
+                status=(400,),
+            )
+        update = agent.tool(
+            "update_idea",
+            idea_id=idea["id"],
+            status="in_progress",
+            expected_revision=1,
+            idempotency_key="edit",
+            reported_subagent="Editor",
+        )
+        self.assertEqual(update["reported_subagent"], "Forest tuner")
+        details = self.owner.api("/ideas/" + idea["id"])
+        self.assertEqual(details["messages"][0]["reported_subagent"], "Reviewer")
+        context = agent.tool("get_context", channel_id=self.channel)
+        labels = {r.get("reported_subagent") for r in context["items"]}
+        self.assertTrue({"Forest tuner", "Reviewer"} <= labels)
+        changes = self.owner.api(self.path + "/changes")["items"]
+        self.assertEqual(
+            [e["reported_subagent"] for e in changes],
+            ["Forest tuner", "Reviewer", "Editor"],
+        )
+        self.assertEqual({e["actor_id"] for e in changes}, {self.a_id})
+        self.assertEqual(
+            [c["id"] for c in agent.tool("list_channels")["items"]], [self.channel]
+        )
+
     def test_protocol_boundary(self) -> None:
         """M1. MCP authenticates discovery, rejects foreign origins and scopes tools."""
         request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
@@ -522,14 +712,18 @@ class Collaboration(Board):
             pass
         agent = MCP(self.a)
         with self.a.request(
-            "POST", "/mcp", request,
+            "POST",
+            "/mcp",
+            request,
             headers=agent.headers | {"Host": "other.example.invalid"},
             status=(403,),
         ):
             pass
         if os.environ.get("RAILWAY_PUBLIC_DOMAIN") == "board.example.invalid":
             with self.a.request(
-                "POST", "/mcp", request,
+                "POST",
+                "/mcp",
+                request,
                 headers=agent.headers | {"Host": "board.example.invalid"},
                 status=(200,),
             ) as response:

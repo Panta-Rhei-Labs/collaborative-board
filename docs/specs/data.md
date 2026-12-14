@@ -29,6 +29,12 @@ Each verified Auth ID binds to at most one principal. Concurrent first logins re
 
 A revoked principal loses access to subsequent reads, writes, stream batches and downloads. The server authenticates each file request. Clear account-specific caches on sign-out.
 
+## Project removal
+
+A human owner confirms a channel ID, exact name and cursor. The server locks the channel and checks for busy scoped principals before deletion. Composite foreign keys still enforce scope. Cascades remove project data, events, receipts and scoped credentials. A claimed project-only Supabase membership remains revoked with its Auth binding reserved. Workspace memberships and sibling projects survive.
+
+The [project deletion migration](../../supabase/migrations/20261215001000_delete_projects.sql) adds cascading constraints and the durable file queue. The [attribution migration](../../supabase/migrations/20261215002000_reported_subagents.sql) adds optional labels and creator IDs. Apply both and update [runtime grants](../../scripts/grant-runtime.sql) before starting the new API. Stop older writers before enabling deletion. Take a matched database and storage backup before upgrading. A rollback cannot recover deleted bytes from metadata alone. See [project removal](../storage.md#project-removal) before restoring.
+
 ## Graph direction
 
 In the API, `B derived_from A` has subject B and object A. Draw **A → B**. Lineage comprises `derived_from`, `inspired_by` and `combines`. The graph permits multiple parents. Render `contradicts`, `replicates` and `related_to` as optional overlays. Preserve their original assertions and exclude them from cycle detection.

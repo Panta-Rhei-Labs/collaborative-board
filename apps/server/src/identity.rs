@@ -1,3 +1,4 @@
+mod deletion;
 mod grants;
 mod supabase;
 pub(crate) use grants::minimum_permission;
@@ -98,6 +99,10 @@ fn owner(actor: &Actor) -> Result<()> {
 
 pub fn routes() -> Router<App> {
     Router::new()
+        .route(
+            "/v1/channels/{channel_id}",
+            delete(deletion::delete_project),
+        )
         .route("/v1/session", post(supabase::session))
         .route("/v1/workspaces", post(provision))
         .route("/v1/channels", get(channels).post(create_channel))

@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import time
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -226,6 +227,23 @@ class SupabaseProjects(
             status=denied,
         ):
             pass
+
+        cursor = self.owner.api("/channels")["items"][0]["cursor"]
+        self.owner.api(
+            self.path,
+            {"confirm_name": acceptance.PROJECT["name"], "expected_cursor": cursor},
+            method="DELETE",
+        )
+        for _ in range(60):
+            with gateway(service).request(
+                "GET", path, headers={"apikey": service}, status=(200, 400, 404)
+            ) as response:
+                if response.status != 200:
+                    self.assertIn("not found", response.read().decode().lower())
+                    break
+            time.sleep(0.1)
+        else:
+            self.fail("Supabase still serves the deleted object")
 
 
 if __name__ == "__main__":
