@@ -522,6 +522,19 @@ class Collaboration(Board):
             pass
         agent = MCP(self.a)
         with self.a.request(
+            "POST", "/mcp", request,
+            headers=agent.headers | {"Host": "other.example.invalid"},
+            status=(403,),
+        ):
+            pass
+        if os.environ.get("RAILWAY_PUBLIC_DOMAIN") == "board.example.invalid":
+            with self.a.request(
+                "POST", "/mcp", request,
+                headers=agent.headers | {"Host": "board.example.invalid"},
+                status=(200,),
+            ) as response:
+                self.assertIn("tools", json.load(response)["result"])
+        with self.a.request(
             "POST",
             "/mcp",
             request,

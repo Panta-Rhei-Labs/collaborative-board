@@ -9,6 +9,14 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         Some("migrate") => true,
         _ => return Err("usage: collaborative-board-server [migrate]".into()),
     };
+    // A health-only process or ephemeral local uploads would appear healthy on Railway.
+    if !migrate_only && env::var_os("RAILWAY_SERVICE_ID").is_some() {
+        for key in ["DATABASE_URL", "BOARD_SUPABASE_URL", "BOARD_S3_BUCKET"] {
+            if !env::var(key).is_ok_and(|value| !value.trim().is_empty()) {
+                return Err(format!("{key} is required on Railway").into());
+            }
+        }
+    }
     let app = match env::var("DATABASE_URL") {
         Ok(url) => {
             let pool = pool(&url).await.map_err(|_| "database connection failed")?;

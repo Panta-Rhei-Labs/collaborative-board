@@ -1,7 +1,8 @@
 name: Check
 on:
   push:
-    branches: [main]
+    branches: [main, develop]
+  workflow_dispatch:
   pull_request:
 permissions:
   contents: read
@@ -32,3 +33,42 @@ jobs:
       - name: Exercise local Supabase Auth, PostgreSQL and Storage
         if: runner.os == 'Linux'
         run: scripts/check-supabase.sh
+
+  deploy:
+    needs: rust
+    if: >-
+      github.repository == 'Panta-Rhei-Labs/collaborative-board' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    environment: production
+    concurrency: railway-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Prepare backend build context and verify Railway CLI
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/board"
+          git archive HEAD Dockerfile .dockerignore Cargo.toml Cargo.lock apps/server \
+            apps/desktop/Cargo.toml crates/domain supabase/migrations | tar -x -C "$RUNNER_TEMP/board"
+          # Cargo loads the desktop workspace member even for a server-only build.
+          mkdir -p "$RUNNER_TEMP/board/apps/desktop/src"
+          touch "$RUNNER_TEMP/board/apps/desktop/src/main.rs"
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o railway.tgz https://github.com/railwayapp/cli/releases/download/v5.81.1/railway-v5.81.1-x86_64-unknown-linux-gnu.tar.gz
+          echo '2f880cbbea05a199949ae07381f471f0bfcae5600533a7c56011cf7a6bef6ee0  railway.tgz' | sha256sum --check
+          tar -xzf railway.tgz railway
+      - name: Reject stale runs before deploying
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+      - name: Deploy the checked revision and wait for Railway
+        env:
+          RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+        run: |
+          : "${RAILWAY_TOKEN:?Missing production project token}"
+          cd "$RUNNER_TEMP/board"
+          "$RUNNER_TEMP/railway" up --ci --service board-api --environment production --message "$GITHUB_SHA"
