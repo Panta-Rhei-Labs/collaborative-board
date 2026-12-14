@@ -12,11 +12,14 @@ Keep these settings in the Railway service.
 |---|---|
 | `PORT`, `BOARD_BIND` | `8080`, `0.0.0.0:8080` |
 | `DATABASE_URL` | Restricted `board_app` login through the Supabase session pooler on port 5432 with `sslmode=verify-full`. The server sets session state on each connection. |
+| `PGSSLROOTCERT` | Full multiline PEM from the [Supabase database CA](https://supabase.com/docs/guides/platform/ssl-enforcement). Keep full hostname verification enabled. |
 | `BOARD_SUPABASE_URL`, `BOARD_SUPABASE_PUBLISHABLE_KEY` | Project URL and publishable key |
 | `BOARD_S3_ENDPOINT`, `BOARD_S3_REGION`, `BOARD_S3_BUCKET` | Project S3 endpoint, matching region and private bucket |
 | `BOARD_S3_ACCESS_KEY_ID`, `BOARD_S3_SECRET_ACCESS_KEY` | Dedicated server credentials. Supabase S3 keys can access every bucket in the project. |
 
 Apply [schema changes](../supabase/migrations/) and [runtime grants](../scripts/grant-runtime.sql) separately before promotion. Keep migration credentials, `BOARD_MIGRATE` and `BOARD_ADMIN_TOKEN` out of the service. Plan backward-compatible changes so the prior image can still use the database during rollback.
+
+For [project removal](specs/data.md#project-removal), drain older writers before enabling the new API. On existing installations, after migrating, grant `DELETE` on `board.channels` and `SELECT, INSERT, DELETE` on `board.pending_object_deletions` to the runtime role. These grants can be applied without rotating the login. Confirm that storage permits deleting managed objects.
 
 Store only the Railway production project token as `RAILWAY_TOKEN` in the GitHub `production` environment. Restrict that environment to the branch `main`, with no tags. Review workflow changes carefully because a project token can retrieve unsealed service variables.
 

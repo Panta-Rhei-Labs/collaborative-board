@@ -20,6 +20,7 @@ pub(crate) enum Icon {
     Activity,
     Setup,
     Revoke,
+    Trash,
     Download,
     Refresh,
     Layers,
@@ -273,6 +274,13 @@ impl Icon {
                     p.circle(at(x as f32, y as f32), 2.);
                     line(p, &[(x + 2, y), (14, y)]);
                 }
+            }
+            Trash => {
+                line(p, &[(2, 4), (14, 4)]);
+                line(p, &[(6, 4), (6, 2), (10, 2), (10, 4)]);
+                line(p, &[(4, 4), (5, 14), (11, 14), (12, 4)]);
+                line(p, &[(7, 7), (7, 11)]);
+                line(p, &[(9, 7), (9, 11)]);
             }
             Revoke => line(p, &[(4, 4), (12, 12)]),
             Download => {

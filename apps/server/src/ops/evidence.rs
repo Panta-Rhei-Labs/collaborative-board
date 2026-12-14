@@ -30,13 +30,14 @@ pub(super) async fn post(db: &mut Db, scope: &Scope<'_>, args: &Value) -> Result
         check_idea(db, scope.channel, id).await?;
     }
     let record = sqlx::query_scalar(
-        "INSERT INTO messages AS m (channel_id,idea_id,actor_id,body)
-         VALUES ($1,$2,$3,$4) RETURNING to_jsonb(m)",
+        "INSERT INTO messages AS m (channel_id,idea_id,actor_id,body,reported_subagent)
+         VALUES ($1,$2,$3,$4,$5) RETURNING to_jsonb(m)",
     )
     .bind(scope.channel)
     .bind(idea)
     .bind(&scope.actor.id)
     .bind(required(args, "body", 16384)?)
+    .bind(args["reported_subagent"].as_str())
     .fetch_one(db)
     .await?;
     Ok(record)

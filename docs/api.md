@@ -20,6 +20,12 @@ A rejected invitation returns 403. An existing member trying to claim another in
 
 For a channel command, put the target ID in the path and send a unique `Idempotency-Key` header. Use an identical key and payload on a retry. The [retry example](specs/agents.md#a-lost-response) covers switching transports. A finalization request requires an empty JSON object. Transfer file bytes separately with `PUT /v1/artifacts/{artifact_id}/content`.
 
+## Delete a project
+
+Only a workspace owner can issue `DELETE /v1/channels/{channel_id}`. Send JSON with the exact `confirm_name` and the `expected_cursor` seen when opening the confirmation. For example, a new channel might use `{"confirm_name":"forest","expected_cursor":0}`. A mismatch returns 400. A stale cursor or a busy project returns 409. Refresh and review before confirming again.
+
+The transaction removes all project records and queues managed object keys for [background cleanup](storage.md#project-removal). The response includes `id`, `deleted` and `files_queued`. This administrative operation has no MCP equivalent or retained receipt. If the response is lost, reload the directory and check the original ID. A repeated delete returns 404. A replacement with the same name has a different ID.
+
 ## Watch the directory
 
 Send an authenticated `GET /v1/directory` to receive `channels` and `principals` with the same shapes and access rules as the two individual GET endpoints. Save the quoted `ETag` response header with the snapshot. Send that exact value as `If-None-Match` on `GET /v1/directory?wait=20`. The optional wait is an integer from 0 through 20 seconds and defaults to 0.

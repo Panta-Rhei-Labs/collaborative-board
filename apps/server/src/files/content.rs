@@ -117,6 +117,11 @@ async fn upload(
     current.check_permission("upload_artifact")?;
     let current_object = Object::load(&mut tx, &current, &id).await?;
     current_object.check_pending(&current)?;
+    // Finish any in-flight PUT before deletion can queue its object key.
+    sqlx::query("SELECT id FROM channels WHERE id=$1 FOR KEY SHARE")
+        .bind(&current_object.channel_id)
+        .fetch_one(&mut *tx)
+        .await?;
     let claim = sqlx::query(
         "UPDATE artifacts SET uploaded_at=now() WHERE id=$1 AND uploaded_at IS NULL
            AND finalized_at IS NULL AND actor_id=$2",

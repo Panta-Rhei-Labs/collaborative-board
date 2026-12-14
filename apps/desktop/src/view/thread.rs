@@ -120,6 +120,7 @@ impl Board {
             ]
             .align_y(Vertical::Center)
             .spacing(6),
+            self.attribution(idea),
             text(&idea.hypothesis).size(15),
             row![
                 tool(Icon::Plus, "Child", Msg::Open(Form::Child)),
