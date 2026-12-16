@@ -43,9 +43,9 @@ Reject self-links, missing endpoints and cross-channel edges. Before adding a li
 
 ## Upgrade to connection grants
 
-Stop all API instances and [back up both volumes](../self-host.md#back-up-both-volumes). The [connection migration](../../supabase/migrations/20261216124825_connection_grants.sql) moves every existing agent's project and permission into a single grant. It preserves token hashes, revocations, sponsor IDs and authorship. Historical events have no alias. It drops `principals.permission`, so the previous server cannot run against this schema.
+[Back up both volumes](../self-host.md#back-up-both-volumes) and stop all API instances or follow the [coordinated cutover](../production.md#service-setup). The [connection migration](../../supabase/migrations/20261216124825_connection_grants.sql) moves every existing agent's project and permission into a single grant. It preserves token hashes, revocations, sponsor IDs and authorship. Historical events have no alias. It drops `principals.permission`, so the previous server cannot run against this schema.
 
-Apply migrations and [runtime grants](../../scripts/grant-runtime.sql) before starting the new server. Verify existing credentials list exactly their original project and level before granting more. For rollback, stop traffic and restore the pre-upgrade database, matching storage and old binary together. Reconcile intervening revocations before reopening access.
+Apply migrations and [runtime grants](../../scripts/grant-runtime.sql) before serving traffic on the new version. Verify existing credentials list exactly their original project and level before granting more. For rollback, stop traffic and restore the pre-upgrade database, matching storage and old binary together. Reconcile intervening revocations before reopening access.
 
 Grant changes take an exclusive lock on the connection principal. Authentication holds a shared lock while reading its grants and executing the operation. This serializes concurrent removals and keeps permission changes consistent with writes, including retries.
 
