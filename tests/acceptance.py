@@ -634,6 +634,165 @@ RESEARCH_TOOLS = CONTRIBUTOR_TOOLS | {
 
 
 class Collaboration(Board):
+    def test_connection_projects(self) -> None:
+        """One connection, different project permissions, aliases and workers."""
+        second = self.owner.api("/channels", {"name": "Second"})["id"]
+        hidden = self.owner.api("/channels", {"name": "Private"})["id"]
+        private_id, _ = self.owner.agent(hidden, "Private agent")
+        path = f"/principals/{self.a_id}/projects/"
+        grant = {"permission": "contributor", "alias": "Kernel Researcher"}
+        agent = MCP(self.a)
+        self.a.api(path + second, grant, method="PUT", status=(403,))
+        self.other.api(path + self.control, grant, method="PUT", status=(404,))
+        self.owner.api(path + self.control, grant, method="PUT", status=(404,))
+        self.owner.api(
+            path + second, grant | {"alias": "bad\nname"}, method="PUT", status=(400,)
+        )
+        self.owner.api(
+            path + second, grant | {"permission": "owner"}, method="PUT", status=(400,)
+        )
+        for _ in range(2):
+            result = self.owner.api(path + second, grant, method="PUT")
+            self.assertNotIn("token", result)
+        self.owner.api(
+            path + self.channel, grant | {"alias": "Architect"}, method="PUT"
+        )
+        channels = agent.tool("list_channels")
+        self.assertEqual(channels, self.a.api("/directory")["channels"])
+        self.assertEqual(channels["actor"]["id"], self.a_id)
+        self.assertEqual(
+            {c["id"]: c["alias"] for c in channels["items"]},
+            {self.channel: "Architect", second: "Kernel Researcher"},
+        )
+        self.assertEqual(agent.catalog(), CONTRIBUTOR_TOOLS)
+        self.assertNotIn(private_id, self.a.principals())
+        _, reader = self.owner.agent(self.channel, "Observer", permission="read_only")
+        self.assertNotIn(second, json.dumps(reader.api("/directory")))
+        agent.tool("get_context", channel_id=hidden, error="not_found")
+        agent.tool(
+            "post_message",
+            channel_id=hidden,
+            body="No",
+            idempotency_key="no",
+            error="not_found",
+        )
+
+        def post(worker: str) -> dict:
+            return agent.tool(
+                "post_message",
+                channel_id=second,
+                body="Run",
+                reported_subagent=worker,
+                idempotency_key=worker,
+            )
+
+        with ThreadPoolExecutor(3) as pool:
+            results = list(pool.map(post, ["CUDA", "Memory", "Analyst"]))
+        self.assertEqual({r["actor_id"] for r in results}, {self.a_id})
+        posts = f"/channels/{second}/messages"
+        payload = {"body": "Run", "reported_subagent": "CUDA"}
+        self.assertEqual(self.a.api(posts, payload, key="CUDA"), results[0])
+        self.a.api(posts, payload | {"body": "Changed"}, key="CUDA", status=(409,))
+        self.assertEqual(self.a.api(self.path + "/messages")["items"], [])
+        self.a.api(self.path + "/messages", payload)
+        self.owner.api(path + second, {"permission": "read_only"}, method="PUT")
+        changes = agent.tool("get_changes", channel_id=second, after=0)["items"]
+        self.assertEqual(len(changes), 3)
+        self.assertEqual({e["project_alias"] for e in changes}, {"Kernel Researcher"})
+        self.assertEqual(
+            {e["reported_subagent"] for e in changes}, {"CUDA", "Memory", "Analyst"}
+        )
+        self.assertEqual(
+            agent.tool("get_changes", channel_id=self.channel, after=0)["items"][0][
+                "project_alias"
+            ],
+            "Architect",
+        )
+        self.a.api(posts, payload, key="CUDA", status=(403,))
+        agent.tool(
+            "post_message",
+            channel_id=second,
+            idempotency_key="CUDA",
+            **payload,
+            error="forbidden",
+        )
+        self.owner.api(path + second, method="DELETE")
+        self.a.api(posts, status=(404,))
+        self.owner.api(path + self.channel, method="DELETE", status=(409,))
+        self.assertEqual(
+            agent.tool("list_channels")["actor"]["channel_id"], self.channel
+        )
+        self.a.api(self.path + "/messages", payload)
+
+    def test_concurrent_grant_removal(self) -> None:
+        """Two owner requests cannot silently remove the last project."""
+        second = self.owner.api("/channels", {"name": "Second"})["id"]
+        base = f"/principals/{self.a_id}/projects/"
+        self.owner.api(base + second, {"permission": "read_only"}, method="PUT")
+        barrier = threading.Barrier(2)
+
+        def remove(project: str) -> dict:
+            barrier.wait(timeout=5)
+            return self.owner.api(base + project, method="DELETE", status=(200, 409))
+
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(remove, [self.channel, second]))
+        self.assertCountEqual([r.get("error") for r in results], [None, "last_project"])
+        remaining = self.a.api("/channels")["items"]
+        self.assertEqual(len(remaining), 1)
+        self.assertNotIn(remaining[0]["id"], [r.get("channel_id") for r in results])
+
+    def test_handoff_requires_recipient_grant(self) -> None:
+        """An agent visible in another channel cannot receive this idea."""
+        second = self.owner.api("/channels", {"name": "Second"})["id"]
+        idea = self.owner.api(
+            f"/channels/{second}/ideas", {"title": "Test", "hypothesis": "H"}
+        )
+        path = f"/ideas/{idea['id']}/handoffs"
+        body = {
+            "recipient_id": self.a_id,
+            "expected_revision": idea["revision"],
+            "question": "Ready?",
+            "next_action": "Review",
+            "source_ids": [idea["id"]],
+        }
+        self.owner.api(path, body, status=(404,))
+        self.a.api(f"/ideas/{idea['id']}", status=(404,))
+        self.owner.api(
+            f"/principals/{self.a_id}/projects/{second}",
+            {"permission": "contributor"},
+            method="PUT",
+        )
+        self.owner.api(path, body)
+        self.assertEqual(
+            MCP(self.a).tool("get_idea", idea_id=idea["id"])["owner_id"], self.a_id
+        )
+
+    def test_shared_connection_lifecycle(self) -> None:
+        """Deleting one project preserves sibling grants. Rotation covers both."""
+        second = self.owner.api("/channels", {"name": "Second"})["id"]
+        path = f"/principals/{self.a_id}/projects/{second}"
+        self.owner.api(path, {"permission": "researcher"}, method="PUT")
+        blob = reserve(self.a, f"/channels/{second}", "data", b"abc")
+        self.owner.api(path, {"permission": "read_only"}, method="PUT")
+        with self.a.request(
+            "PUT", f"/v1/artifacts/{blob}/content", b"abc", status=(403,)
+        ):
+            pass
+        rotated = self.owner.api(f"/principals/{self.a_id}/rotate", {})
+        self.a.api("/channels", status=(401,))
+        current = Client(self.owner.port, rotated["token"])
+        self.assertEqual(len(current.api("/channels")["items"]), 2)
+        self.owner.api(
+            self.path,
+            {"confirm_name": PROJECT["name"], "expected_cursor": 0},
+            method="DELETE",
+        )
+        self.assertEqual(MCP(current).catalog(), READ_TOOLS)
+        self.assertEqual(current.api("/channels")["actor"]["channel_id"], second)
+        self.owner.api(f"/principals/{self.a_id}", method="DELETE")
+        current.api("/channels", status=(401,))
+
     def test_subagent_claims(self) -> None:
         """Labels identify work within the same authenticated, project-scoped agent."""
         agent = MCP(self.a)
@@ -850,6 +1009,10 @@ class Collaboration(Board):
         )
         rotate = f"/principals/{agent_id}/rotate"
         self.owner.api(f"/principals/{sponsor}/rotate", {}, status=(404,))
+        self.owner.api(
+            f"/principals/{agent_id}/projects/{second}",
+            {"permission": "read_only"}, method="PUT", status=(404,),
+        )
         self.other.api(rotate, {}, status=(404,))
         member.api(rotate, {}, status=(403,))
         previous.api(rotate, {}, status=(403,))

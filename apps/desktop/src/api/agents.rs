@@ -98,7 +98,7 @@ fn check_scope(data: &Value, agent: &str, project: &str) -> Result<()> {
         && data["actor"]["id"] == agent
         && data["items"]
             .as_array()
-            .is_some_and(|items| items.len() == 1 && items[0]["id"] == project)
+            .is_some_and(|items| items.iter().any(|item| item["id"] == project))
     {
         Ok(())
     } else {
@@ -121,12 +121,13 @@ mod tests {
     }
 
     #[test]
-    fn check_requires_one_expected_project_and_agent() {
+    fn check_requires_expected_project_and_agent() {
         let mut data = json!({"actor":{"id":"a","role":"agent"},"items":[{"id":"p"}]});
         assert!(check_scope(&data, "a", "p").is_ok());
         assert!(check_scope(&data, "b", "p").is_err());
         assert!(check_scope(&data, "a", "other").is_err());
         data["items"] = json!([{"id":"p"},{"id":"other"}]);
-        assert!(check_scope(&data, "a", "p").is_err());
+        assert!(check_scope(&data, "a", "p").is_ok());
+        assert!(check_scope(&data, "a", "other").is_ok());
     }
 }

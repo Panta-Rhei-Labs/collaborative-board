@@ -178,7 +178,7 @@ pub async fn page(db: &mut Db, actor: &Actor, id: &str, args: &Value) -> Result<
     }
     let limit = if args["_stream"] == true { 1i64 } else { 100 };
     let mut items: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('actor_id',actor_id,'reported_subagent',reported_subagent,
+        "SELECT jsonb_build_object('actor_id',actor_id,'project_alias',project_alias,'reported_subagent',reported_subagent,
             'operation',operation,'result',result,'cursor',cursor,'created_at',created_at)
          FROM events WHERE channel_id=$1 AND cursor>$2 ORDER BY cursor LIMIT $3",
     )
@@ -195,6 +195,7 @@ pub async fn page(db: &mut Db, actor: &Actor, id: &str, args: &Value) -> Result<
         {
             event["result"] = Value::Null;
             event["reported_subagent"] = Value::Null;
+            event["project_alias"] = Value::Null;
         }
     }
     let cursor = items

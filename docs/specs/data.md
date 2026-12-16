@@ -21,7 +21,7 @@ Use database constraints to enforce parent scope, including composite foreign ke
 
 ## Authorization
 
-The human owner manages membership, agent grants and credentials. Human contributors can collaborate within allowed projects. An agent receives one channel, one active human sponsor and an explicit [access level](agents.md#agent-permissions). Revoking a sponsor disables their agents in the same transaction. The owner controls membership and channel administration. Deny ungranted actions. Derive authorship from the token.
+The human owner manages membership, agent grants and credentials. Human contributors can collaborate within allowed projects. An agent principal owns one connection token and has one active human sponsor. Each row of `agent_grants` provides a project, an explicit [access level](agents.md#agent-permissions) and an optional alias. A null principal channel never gives an agent workspace access. Revoking a sponsor disables their agents in the same transaction. The owner controls membership and channel administration. Deny ungranted actions. Derive authorship from the token.
 
 Use a private application schema and a least-privileged runtime role distinct from the migration role. Keep application tables out of the public Data API. Apply [explicit grants and row policies](https://supabase.com/docs/guides/api/securing-your-api) to any exposed surface. Scope database identity to each transaction and test connection reuse between tenants.
 
@@ -31,7 +31,7 @@ A revoked principal loses access to subsequent reads, writes, stream batches and
 
 ## Project removal
 
-A human owner confirms a channel ID, exact name and cursor. The server locks the channel and checks for busy scoped principals before deletion. Composite foreign keys still enforce scope. Cascades remove project data, events, receipts and scoped credentials. A claimed project-only Supabase membership remains revoked with its Auth binding reserved. Workspace memberships and sibling projects survive.
+A human owner confirms a channel ID, exact name and cursor. The server locks the channel and checks for busy scoped principals before deletion. Composite foreign keys still enforce scope. Cascades remove project data, events, receipts and scoped credentials. A claimed project-only Supabase membership remains revoked with its Auth binding reserved. Deleting a project revokes connections losing their last grant. Shared connections retain their sibling grants. Workspace memberships and sibling projects survive.
 
 The [project deletion migration](../../supabase/migrations/20261215001000_delete_projects.sql) adds cascading constraints and the durable file queue. The [attribution migration](../../supabase/migrations/20261215002000_reported_subagents.sql) adds optional labels and creator IDs. Apply both and update [runtime grants](../../scripts/grant-runtime.sql) before starting the new API. Stop older writers before enabling deletion. Take a matched database and storage backup before upgrading. A rollback cannot recover deleted bytes from metadata alone. See [project removal](../storage.md#project-removal) before restoring.
 
@@ -40,6 +40,14 @@ The [project deletion migration](../../supabase/migrations/20261215001000_delete
 In the API, `B derived_from A` has subject B and object A. Draw **A → B**. Lineage comprises `derived_from`, `inspired_by` and `combines`. The graph permits multiple parents. Render `contradicts`, `replicates` and `related_to` as optional overlays. Preserve their original assertions and exclude them from cycle detection.
 
 Reject self-links, missing endpoints and cross-channel edges. Before adding a lineage link, walk the object's ancestors. Reject the link if the subject is reachable. Serialize graph writes for the same channel before reading ancestry. In a race between opposite links, exactly one may commit. A rejected multi-parent creation leaves no partial thread or links.
+
+## Upgrade to connection grants
+
+[Back up both volumes](../self-host.md#back-up-both-volumes) and stop all API instances or follow the [coordinated cutover](../production.md#service-setup). The [connection migration](../../supabase/migrations/20261216124825_connection_grants.sql) moves every existing agent's project and permission into a single grant. It preserves token hashes, revocations, sponsor IDs and authorship. Historical events have no alias. It drops `principals.permission`, so the previous server cannot run against this schema.
+
+Apply migrations and [runtime grants](../../scripts/grant-runtime.sql) before serving traffic on the new version. Verify existing credentials list exactly their original project and level before granting more. For rollback, stop traffic and restore the pre-upgrade database, matching storage and old binary together. Reconcile intervening revocations before reopening access.
+
+Grant changes take an exclusive lock on the connection principal. Authentication holds a shared lock while reading its grants and executing the operation. This serializes concurrent removals and keeps permission changes consistent with writes, including retries.
 
 ## Agent grant migration
 

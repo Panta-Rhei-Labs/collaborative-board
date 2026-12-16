@@ -147,8 +147,8 @@ pub(super) async fn handoff(db: &mut Db, scope: &Scope<'_>, args: &Value) -> Res
     check_idea(db, scope.channel, idea).await?;
     // Revocation locks the sponsor before its agents. A sponsored agent
     // already holds its own row, so it must not wait on the reverse order.
-    sqlx::query(
-        "SELECT id FROM principals WHERE id=$1 AND workspace_id=$2 AND NOT revoked
+    let role: String = sqlx::query_scalar(
+        "SELECT role FROM principals WHERE id=$1 AND workspace_id=$2 AND NOT revoked
          AND (channel_id IS NULL OR channel_id=$3) FOR SHARE NOWAIT",
     )
     .bind(recipient)
@@ -163,6 +163,13 @@ pub(super) async fn handoff(db: &mut Db, scope: &Scope<'_>, args: &Value) -> Res
         _ => err.into(),
     })?
     .ok_or_else(Error::not_found)?;
+    if role == "agent" {
+        sqlx::query("SELECT 1 FROM agent_grants WHERE agent_id=$1 AND channel_id=$2")
+            .bind(recipient)
+            .bind(scope.channel)
+            .fetch_one(&mut *db)
+            .await?;
+    }
     validate_sources(db, scope.channel, &source_ids).await?;
     let record = sqlx::query_scalar(
         "WITH transfer AS (

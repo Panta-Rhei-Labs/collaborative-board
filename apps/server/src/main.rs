@@ -26,21 +26,45 @@ async fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     return Ok(());
                 }
             }
-            let ready: bool = sqlx::query_scalar(
-                "SELECT has_table_privilege('channels', 'DELETE')
+            // During a hosted cutover the old replica stays in service until
+            // this one has a usable schema. Never serve a partial upgrade.
+            let max_wait = if env::var_os("RAILWAY_SERVICE_ID").is_some() {
+                std::time::Duration::from_secs(180)
+            } else {
+                std::time::Duration::ZERO
+            };
+            let deadline = tokio::time::Instant::now() + max_wait;
+            loop {
+                let ready = sqlx::query_scalar::<_, bool>(
+                    "SELECT has_table_privilege('channels', 'DELETE')
                     AND has_table_privilege('pending_object_deletions', 'SELECT')
                     AND has_table_privilege('pending_object_deletions', 'INSERT')
                     AND has_table_privilege('pending_object_deletions', 'DELETE')
                     AND has_column_privilege('idea_cards', 'creator_id', 'SELECT')
                     AND has_column_privilege('idea_cards', 'reported_subagent', 'SELECT')
                     AND has_column_privilege('messages', 'reported_subagent', 'SELECT')
-                    AND has_column_privilege('events', 'reported_subagent', 'SELECT')",
-            )
-            .fetch_one(&pool)
-            .await
-            .map_err(|_| "run migrations and check database grants")?;
-            if !ready {
-                return Err("missing board runtime grants".into());
+                    AND has_column_privilege('events', 'reported_subagent', 'SELECT')
+                    AND has_column_privilege('events', 'project_alias', 'SELECT')
+                    AND has_column_privilege('events', 'project_alias', 'INSERT')
+                    AND has_table_privilege('agent_grants', 'SELECT')
+                    AND has_table_privilege('agent_grants', 'INSERT')
+                    AND has_table_privilege('agent_grants', 'UPDATE')
+                    AND has_table_privilege('agent_grants', 'DELETE')",
+                )
+                .fetch_one(&pool)
+                .await;
+                match ready {
+                    Ok(true) => break,
+                    Ok(false) => {}
+                    Err(sqlx::Error::Database(e))
+                        if matches!(e.code().as_deref(), Some("42P01" | "42703")) => {}
+                    Err(_) => return Err("database readiness check failed".into()),
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Err("run migrations and check database grants".into());
+                }
+                eprintln!("Waiting for board schema and runtime grants");
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             }
             Some(
                 App::new(pool, env::var("BOARD_ADMIN_TOKEN").ok())

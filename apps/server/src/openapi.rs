@@ -170,7 +170,7 @@ fn operation(name: &str, summary: &str, method: &str, path: &str, mut schema: Va
             }
             parameters.push(parameter);
         }
-    } else if matches!(method, "post" | "patch") || name == "delete_project" {
+    } else if matches!(method, "post" | "patch" | "put") || name == "delete_project" {
         schema["properties"] = Value::Object(fields);
         schema["required"] = Value::Array(required);
         match name {
@@ -267,10 +267,28 @@ fn administration(paths: &mut Value) {
         "post",
         "/v1/principals",
         json!({"type":"object","required":["name","role"],"properties":{"name":text,"role":{"enum":["agent","member"]},"channel_id":text,
+                "alias":{"type":"string","minLength":1,"maxLength":100},
                 "sponsor_id":{"type":"string","description":"Active human responsible for this agent. Defaults to the issuing owner."},
                 "permission":{"enum":["read_only","contributor","researcher"],"default":"researcher"}},
             "if":{"properties":{"role":{"const":"agent"}}},"then":{"required":["channel_id"]},
-            "else":{"not":{"anyOf":[{"required":["permission"]},{"required":["sponsor_id"]}]}}}),
+            "else":{"not":{"anyOf":[{"required":["permission"]},{"required":["sponsor_id"]},{"required":["alias"]}]}}}),
+    );
+    let project = "/v1/principals/{id}/projects/{channel_id}";
+    paths[project]["put"] = operation(
+        "set_agent_project",
+        "Grant or replace project access and an optional alias as workspace owner.",
+        "put",
+        project,
+        json!({"type":"object","additionalProperties":false,"required":["permission"],"properties":{
+            "permission":{"enum":["read_only","contributor","researcher"]},
+            "alias":{"type":["string","null"],"minLength":1,"maxLength":100}}}),
+    );
+    paths[project]["delete"] = operation(
+        "remove_agent_project",
+        "Remove this project only. Revoke the connection to remove its last project.",
+        "delete",
+        project,
+        json!({}),
     );
     let rotation = "/v1/principals/{id}/rotate";
     paths[rotation]["post"] = operation(
@@ -366,7 +384,13 @@ mod tests {
         for tool in crate::mcp::tools() {
             assert!(operations.contains(tool.name.as_ref()));
         }
-        assert_eq!(operations.len(), 32);
+        assert_eq!(operations.len(), 34);
+        let access = &doc["paths"]["/v1/principals/{id}/projects/{channel_id}"];
+        assert_eq!(
+            access["put"]["requestBody"]["content"]["application/json"]["schema"]["required"],
+            json!(["permission"])
+        );
+        assert!(access["delete"].get("requestBody").is_none());
         assert!(operations.contains("delete_project"));
         assert!(crate::mcp::tools().all(|t| t.name != "delete_project"));
         assert_eq!(doc["x-mcp-tools"].as_array().unwrap().len(), SHARED.len());

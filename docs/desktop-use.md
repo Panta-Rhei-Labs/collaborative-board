@@ -57,9 +57,13 @@ Under **Connect agent**, use **Human sponsor** and **Project access** to select 
 
 ![Contributor permissions for a test agent](agent-access.png)
 
-**Agents** shows active agents for this project. **Setup** provides client settings without recovering the original secret. **Activity** shows the agent's writes among the project's 50 most recent changes as of opening that view. Last MCP use is a best-effort UTC timestamp for successful tool discovery or calls, including desktop checks. Updates are throttled to once per minute. A timestamp does not indicate a live connection.
+**Agents** shows active connections for this project. Owners can choose **Use existing** when another connection has a sponsor who can access this project. Select **Access** to edit the local alias and permission or remove one of several projects. The sidebar and discussion use the current alias. The connection card pairs it with the registered name. Activity preserves the alias recorded when each write committed.
 
-The workspace owner can rotate a lost or compromised token, or revoke the agent. Confirm the agent name first. Removing a sponsor also revokes all their sponsored agents across the workspace. Previous work retains its original author ID. Returning to another tab restores the open thread.
+![Editing the alias and contributor grant for one project on a shared connection](project-access.png)
+
+**Setup** provides client settings without recovering the original secret. **Activity** shows the agent's writes among the project's 50 most recent changes as of opening that view. Last MCP use is a best-effort UTC timestamp for successful tool discovery or calls, including desktop checks. Updates are throttled to once per minute. A timestamp does not indicate a live connection.
+
+The workspace owner can rotate a lost or compromised token, or revoke the agent. Both actions affect every project using that connection. Confirm the name first. Removing a sponsor also revokes all their sponsored agents across the workspace. Previous work retains its original author ID. Returning to another tab restores the open thread.
 
 ## Work on an idea
 

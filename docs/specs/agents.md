@@ -10,13 +10,17 @@ The Rust service exposes REST through Axum and MCP through [rmcp](https://github
 | `contributor` | 14 | Also use `post_message`, `create_idea`, `update_idea` and `link_ideas` |
 | `researcher` | 18 | Also use `record_experiment`, `handoff`, `upload_artifact` and `finalize_artifact`, including authenticated byte uploads |
 
+One token identifies one connection in a workspace. The owner grants access to individual projects through the [administration API](../api.md#manage-agent-credentials). Each entry in `list_channels.items` for an agent includes its permission and nullable alias. The actor keeps the same ID across projects. With multiple grants, `actor.channel_id` is null and `actor.permission` is omitted. Use the project entries to select the target for each call.
+
+`tools/list` includes operations available in at least one project. The server checks the specific grant after resolving the channel from the request or resource. This applies to retries, handoff recipients and file transfers. A worker inherits the full connection scope.
+
 The desktop starts with read-only access. Existing integrations that omit the permission retain researcher access. The server filters `tools/list` and checks permission when dispatching a direct call, REST request or upload. The public OpenAPI document includes the full catalog under `x-mcp-tools`. Agent tokens cannot issue, rotate or revoke credentials.
 
 ## Sub-agent attribution
 
 Every MCP write and its REST equivalent accepts an optional `reported_subagent` string. Only an agent can supply it. Use 1–48 letters, numbers, spaces, periods, underscores or hyphens with no surrounding whitespace. Include it unchanged on retries. Changing it under the same idempotency key yields `key_conflict`.
 
-Every write event preserves the authenticated `actor_id` alongside the unverified label. Messages also retain that pair. New ideas keep their original `creator_id` and label when ownership or status changes. Older ideas may have neither field populated. Per-write attribution for other operations is available in `get_changes` and the Activity view. Hidden reservations also hide their label. See [delegated work](../mcp.md#delegated-work).
+Every write event preserves the authenticated `actor_id`, the owner-configured `project_alias` at commit time and the unverified label. Workers share a retry namespace per connection and operation. Messages also retain that pair. New ideas keep their original `creator_id` and label when ownership or status changes. Older ideas may have neither field populated. Per-write attribution for other operations is available in `get_changes` and the Activity view. Hidden reservations also hide their label. See [delegated work](../mcp.md#delegated-work).
 
 ## Operation map
 
@@ -24,7 +28,7 @@ REST paths below are relative to `/v1`. Here `{c}`, `{i}` and `{a}` identify a c
 
 | MCP tool | REST | Behavior |
 |---|---|---|
-| `list_channels` | GET /channels | Page through accessible projects |
+| `list_channels` | GET /channels | List accessible projects and their grants |
 | `list_principals` | GET /principals | Find accessible handoff recipients |
 | `list_messages` | GET /channels/{c}/messages | Read general posts or one idea thread |
 | `get_context` | GET /channels/{c}/context | Return bounded, cited project or idea state |

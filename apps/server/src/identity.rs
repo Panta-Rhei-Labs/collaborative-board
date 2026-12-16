@@ -9,7 +9,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::HeaderMap,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -25,7 +25,11 @@ pub struct Actor {
     pub role: String,
     pub channel_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[sqlx(skip)]
     permission: Option<String>,
+    #[sqlx(skip)]
+    #[serde(skip)]
+    grants: Vec<grants::ProjectGrant>,
 }
 
 pub fn bearer(headers: &HeaderMap) -> Result<&str> {
@@ -65,8 +69,8 @@ pub async fn authenticate(
         return Ok((tx, actor));
     }
     let mut tx = app.pool.begin().await?;
-    let actor = sqlx::query_as(
-        "SELECT id,workspace_id,name,role,channel_id,permission FROM principals
+    let mut actor: Actor = sqlx::query_as(
+        "SELECT id,workspace_id,name,role,channel_id FROM principals
          WHERE token_hash=$1 AND NOT revoked AND (NOT $2 OR role='agent') FOR SHARE",
     )
     .bind(hash(token))
@@ -74,11 +78,14 @@ pub async fn authenticate(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(Error::unauthorized)?;
+    if actor.role == "agent" {
+        actor.load_grants(&mut tx).await?;
+    }
     Ok((tx, actor))
 }
 
 pub async fn authorize(db: &mut Db, actor: &Actor, channel_id: &str) -> Result<()> {
-    if actor.channel_id.as_deref().is_some_and(|c| c != channel_id) {
+    if !actor.can_access(channel_id) {
         return Err(Error::not_found());
     }
     sqlx::query("SELECT 1 FROM channels WHERE id=$1 AND workspace_id=$2")
@@ -109,6 +116,10 @@ pub fn routes() -> Router<App> {
         .route("/v1/principals", get(principals).post(invite))
         .route("/v1/principals/{id}", delete(revoke))
         .route("/v1/principals/{id}/rotate", post(rotate))
+        .route(
+            "/v1/principals/{id}/projects/{channel_id}",
+            put(grants::set_project).delete(grants::remove_project),
+        )
 }
 
 fn new_token() -> String {
@@ -132,19 +143,21 @@ async fn issue(
         hash(&secret)
     };
     sqlx::query(
-        "INSERT INTO principals(id,workspace_id,name,role,channel_id,token_hash,sponsor_id,permission)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+        "INSERT INTO principals(id,workspace_id,name,role,channel_id,token_hash,sponsor_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)",
     )
     .bind(&id)
     .bind(workspace)
     .bind(name)
     .bind(role)
-    .bind(channel)
+    .bind(channel.filter(|_| role != "agent"))
     .bind(digest)
     .bind(grant.as_ref().map(|g| g.sponsor_id))
-    .bind(grant.as_ref().map(|g| g.permission))
-    .execute(db)
+    .execute(&mut *db)
     .await?;
+    if let Some(grant) = grant {
+        grant.save(db, workspace, &id).await?;
+    }
     Ok((id, secret))
 }
 
@@ -208,7 +221,10 @@ async fn invite(
         let channel = channel.ok_or_else(|| Error::bad("channel_required"))?;
         Some(grants::grant(&mut tx, &actor, &input, channel, supabase).await?)
     } else {
-        if !input["sponsor_id"].is_null() || !input["permission"].is_null() {
+        if !input["sponsor_id"].is_null()
+            || !input["permission"].is_null()
+            || !input["alias"].is_null()
+        {
             return Err(Error::bad("invalid_role"));
         }
         None
@@ -283,21 +299,34 @@ async fn principals(State(app): State<App>, headers: HeaderMap) -> Result<Json<V
     ))
 }
 
+// Filter the nested grants as well as the roster. A shared connection must
+// never reveal its other projects to a project-only reader.
 const MEMBERS: &str = "SELECT jsonb_build_object(
-            'id',id,'workspace_id',workspace_id,'name',name,'role',role,'channel_id',channel_id,
+            'id',id,'workspace_id',workspace_id,'name',name,'role',role,
+            'channel_id',coalesce(channel_id, single_channel),
             'pending',role='member' AND coalesce(token_hash LIKE 'invite:%',false))
          || CASE WHEN role='agent' THEN jsonb_build_object(
-            'sponsor_id',sponsor_id,'permission',permission,
+            'sponsor_id',sponsor_id,'permission',single_permission,'grants',projects,
             'last_seen_at',to_char(last_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"'))
          ELSE '{}'::jsonb END
-         FROM principals WHERE workspace_id=$1 AND NOT revoked
-           AND ($2::text IS NULL OR channel_id IS NULL OR channel_id=$2)
+         FROM principals p
+         LEFT JOIN LATERAL (
+            SELECT jsonb_agg(jsonb_build_object('channel_id',g.channel_id,
+                       'permission',g.permission,'alias',g.alias) ORDER BY g.channel_id) AS projects,
+                   CASE WHEN count(*)=1 THEN min(g.channel_id) END AS single_channel,
+                   CASE WHEN count(*)=1 THEN min(g.permission) END AS single_permission
+            FROM agent_grants g WHERE g.agent_id=p.id
+              AND ($2::text[] IS NULL OR g.channel_id=ANY($2))
+         ) visible ON p.role='agent'
+         WHERE workspace_id=$1 AND NOT revoked
+           AND CASE WHEN role='agent' THEN projects IS NOT NULL
+                    ELSE ($2::text[] IS NULL OR channel_id IS NULL OR channel_id=ANY($2)) END
          ORDER BY name,id";
 
 pub async fn members(db: &mut Db, actor: &Actor) -> Result<Value> {
     let items: Vec<Value> = sqlx::query_scalar(MEMBERS)
         .bind(&actor.workspace_id)
-        .bind(&actor.channel_id)
+        .bind(actor.visible_channels())
         .fetch_all(db)
         .await?;
     Ok(json!({"items":items}))
@@ -338,12 +367,16 @@ async fn channels(State(app): State<App>, headers: HeaderMap) -> Result<Json<Val
 
 const CHANNELS: &str =
     "SELECT jsonb_build_object('id',id,'name',name,'context',context,'cursor',cursor)
-    FROM channels WHERE workspace_id=$1 AND ($2::text IS NULL OR id=$2) ORDER BY name,id";
+    || CASE WHEN g.agent_id IS NULL THEN '{}'::jsonb
+            ELSE jsonb_build_object('permission',g.permission,'alias',g.alias) END
+    FROM channels c LEFT JOIN agent_grants g ON g.channel_id=c.id AND g.agent_id=$3
+    WHERE c.workspace_id=$1 AND ($2::text[] IS NULL OR id=ANY($2)) ORDER BY name,id";
 
 pub async fn list(db: &mut Db, actor: &Actor) -> Result<Value> {
     let items: Vec<Value> = sqlx::query_scalar(CHANNELS)
         .bind(&actor.workspace_id)
-        .bind(&actor.channel_id)
+        .bind(actor.visible_channels())
+        .bind(&actor.id)
         .fetch_all(db)
         .await?;
     Ok(json!({"items":items,"actor":actor}))
@@ -360,19 +393,20 @@ pub(super) async fn directory(
         format!(
             r#"WITH snapshot AS MATERIALIZED (
             SELECT jsonb_build_object(
-                'channels', jsonb_build_object('actor', $3::jsonb, 'items', ARRAY({CHANNELS})),
+                'channels', jsonb_build_object('actor', $4::jsonb, 'items', ARRAY({CHANNELS})),
                 'principals', jsonb_build_object('items', ARRAY({MEMBERS}))
             )::text AS body
         ), tagged AS MATERIALIZED (
             SELECT body, '"' || encode(sha256(convert_to(body,'UTF8')), 'hex') || '"' AS tag
             FROM snapshot
         )
-        SELECT tag, CASE WHEN tag IS DISTINCT FROM $4 THEN body END FROM tagged"#
+        SELECT tag, CASE WHEN tag IS DISTINCT FROM $5 THEN body END FROM tagged"#
         )
     });
     Ok(sqlx::query_as(&QUERY)
         .bind(&actor.workspace_id)
-        .bind(&actor.channel_id)
+        .bind(actor.visible_channels())
+        .bind(&actor.id)
         .bind(sqlx::types::Json(actor))
         .bind(previous)
         .fetch_one(db)

@@ -743,7 +743,7 @@ impl Board {
             Msg::AgentChecked(epoch, result) if epoch == self.agent_epoch => {
                 self.agent_busy = false;
                 self.agent_check = match result {
-                    Ok(count) => format!("Verified · one project · {count} tools"),
+                    Ok(count) => format!("Verified · project accessible · {count} tools"),
                     Err(e) if e == api::UNAUTHORIZED => {
                         "Token rejected. Check for rotation or revocation.".into()
                     }
@@ -896,7 +896,7 @@ impl Board {
         self.people
             .iter()
             .find(|p| p.id == id)
-            .map_or("Former member", |p| p.name.as_str())
+            .map_or("Former member", |p| p.project_name(&self.channel))
     }
 }
 
