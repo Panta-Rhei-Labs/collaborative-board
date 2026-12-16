@@ -85,12 +85,12 @@ pub(super) static CATALOG: LazyLock<Vec<Operation>> = LazyLock::new(|| {
     vec![
         operation!(
             "list_channels",
-            "List accessible projects and the current principal.",
+            "List accessible projects and the current principal. Choose a project by id. Each agent entry includes its permission and optional project alias.",
             {}
         ),
         operation!(
             "list_principals",
-            "List visible principals and their IDs for handoff.",
+            "List visible principals and their IDs for handoff. Check the recipient agent grants for the target channel.",
             {}
         ),
         operation!("get_context", "Read cited project or idea context within a budget. Follow the returned offset for omitted sections.", {

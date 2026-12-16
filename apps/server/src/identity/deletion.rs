@@ -35,16 +35,29 @@ pub(super) async fn delete_project(
 
     // Writers may already hold their membership while waiting for this channel.
     // Never wait in the opposite order. A concurrent login also blocks removal.
-    sqlx::query("SELECT id FROM principals WHERE channel_id=$1 FOR UPDATE NOWAIT")
-        .bind(&id)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|err| match &err {
-            sqlx::Error::Database(db) if db.code().as_deref() == Some("55P03") => {
-                Error::conflict("project_busy")
-            }
-            _ => err.into(),
-        })?;
+    sqlx::query(
+        "SELECT id FROM principals WHERE channel_id=$1 OR id IN
+        (SELECT agent_id FROM agent_grants WHERE channel_id=$1) FOR UPDATE NOWAIT",
+    )
+    .bind(&id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|err| match &err {
+        sqlx::Error::Database(db) if db.code().as_deref() == Some("55P03") => {
+            Error::conflict("project_busy")
+        }
+        _ => err.into(),
+    })?;
+    // Retire connections losing their last grant. Keep shared tokens intact.
+    sqlx::query(
+        "UPDATE principals p SET revoked=true WHERE id IN
+                 (SELECT agent_id FROM agent_grants WHERE channel_id=$1)
+                 AND NOT EXISTS (SELECT 1 FROM agent_grants g
+                                 WHERE g.agent_id=p.id AND g.channel_id<>$1)",
+    )
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
     // Keep a revoked Supabase binding reserved. Never promote it to workspace access.
     sqlx::query(
         "UPDATE principals SET revoked=true,channel_id=NULL
