@@ -40,15 +40,11 @@ impl Board {
         list = list
             .push(space().height(13))
             .push(section("PEOPLE & AGENTS"));
-        for person in self
-            .people
-            .iter()
-            .filter(|p| p.channel_id.as_ref().is_none_or(|c| c == &self.channel))
-        {
+        for person in self.people.iter().filter(|p| p.in_project(&self.channel)) {
             list = list.push(
                 row![
                     avatar(&person.role, 22.),
-                    text(clip(&person.name, 19))
+                    text(clip(person.project_name(&self.channel), 19))
                         .wrapping(text::Wrapping::WordOrGlyph)
                         .size(14)
                 ]

@@ -2,8 +2,12 @@ use super::column;
 use super::*;
 use crate::{AgentPage, api::Person};
 
-pub(super) fn access(person: &Person) -> &'static str {
-    match person.permission.as_deref() {
+pub(super) fn access(person: &Person, channel: &str) -> &'static str {
+    match person
+        .grant(channel)
+        .map(|g| g.permission.as_str())
+        .or(person.permission.as_deref())
+    {
         Some("read_only") => "Read only",
         Some("contributor") => "Contributor",
         Some("researcher") => "Researcher",
@@ -40,6 +44,13 @@ impl Board {
                     Button::Outlined,
                 ));
                 if self.directory.actor.role == "owner" {
+                    if self.people.iter().any(|p| self.reusable(p)) {
+                        controls = controls.push(tool(
+                            Icon::Link,
+                            "Use existing",
+                            Msg::Agents(AgentPage::Reuse),
+                        ));
+                    }
                     controls = controls.push(icon_button(
                         Icon::Plus,
                         "Connect agent",
@@ -50,6 +61,9 @@ impl Board {
                 "Project agents"
             }
             AgentPage::Create => "Connect an agent",
+            AgentPage::Reuse => "Use an existing connection",
+            AgentPage::Edit(_) => "Edit project access",
+            AgentPage::Remove(_) => "Remove project access",
             AgentPage::Setup(_) => "Connection setup",
             AgentPage::Tools => "MCP tools",
             AgentPage::Activity(_) => "Recent activity",
@@ -62,12 +76,15 @@ impl Board {
         let header = row![title(heading).width(Fill), controls].align_y(Vertical::Center);
         let body = match &self.agent_page {
             AgentPage::Directory => self.agent_list(),
-            AgentPage::Create => self.agent_create(),
+            AgentPage::Create | AgentPage::Reuse => self.agent_create(),
+            AgentPage::Edit(id) if self.project_agent(id).is_some() => self.agent_create(),
+            AgentPage::Edit(_) => text("This connection is no longer available.").into(),
             AgentPage::Tools if !self.agent_busy => agent_tools::explorer(self),
             _ if self.agent_busy && self.agent_check.is_empty() => {
                 container(text("Loading…")).center(Fill).into()
             }
             AgentPage::Setup(id)
+            | AgentPage::Remove(id)
             | AgentPage::Rotate(id)
             | AgentPage::Revoke(id)
             | AgentPage::Activity(id) => match self.project_agent(id) {
@@ -105,7 +122,7 @@ impl Board {
         for person in self
             .people
             .iter()
-            .filter(|p| p.role == "agent" && p.channel_id.as_ref() == Some(&self.channel))
+            .filter(|p| p.role == "agent" && p.in_project(&self.channel))
         {
             empty = false;
             let id = &person.id;
@@ -129,6 +146,13 @@ impl Board {
             .align_y(Vertical::Center)
             .spacing(8);
             if owner {
+                if !person.grants.is_empty() {
+                    controls = controls.push(tool(
+                        Icon::Layers,
+                        "Access",
+                        Msg::Agents(AgentPage::Edit(id.clone())),
+                    ));
+                }
                 controls = controls
                     .push(tool(
                         Icon::Refresh,
@@ -146,14 +170,19 @@ impl Board {
                         Msg::Agents(AgentPage::Revoke(id.clone())),
                     ));
             }
-            let role = container(text(access(person)).size(12))
+            let role = container(text(access(person, &self.channel)).size(12))
                 .padding([3, 8])
                 .style(style::inset);
             let identity = row![
-                text(&person.name)
-                    .wrapping(text::Wrapping::WordOrGlyph)
-                    .font(BOLD)
-                    .size(16),
+                text(
+                    match person.grant(&self.channel).and_then(|g| g.alias.as_deref()) {
+                        Some(alias) => format!("{alias} · {}", person.name),
+                        None => person.name.clone(),
+                    }
+                )
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .font(BOLD)
+                .size(16),
                 role
             ]
             .align_y(Vertical::Center)
@@ -164,20 +193,23 @@ impl Board {
                 clip(sponsor, 34),
                 stamp(person.last_seen_at.as_deref())
             );
-            let card = row![
-                avatar("agent", 36.),
-                column![
-                    identity,
-                    text(details)
-                        .wrapping(text::Wrapping::WordOrGlyph)
-                        .size(13)
-                        .style(style::muted)
+            let card = column![
+                row![
+                    avatar("agent", 36.),
+                    column![
+                        identity,
+                        text(details)
+                            .wrapping(text::Wrapping::WordOrGlyph)
+                            .size(13)
+                            .style(style::muted)
+                    ]
+                    .spacing(5)
+                    .width(Fill),
                 ]
-                .spacing(5)
-                .width(Fill),
-                controls,
+                .align_y(Vertical::Center)
+                .spacing(12),
+                controls.wrap()
             ]
-            .align_y(Vertical::Center)
             .spacing(12);
             list = list.push(style::raised(
                 container(card).padding([18, 16]).style(style::panel),
@@ -187,47 +219,93 @@ impl Board {
             let guide=column![
                 avatar("agent",42.),
                 text("No agents in this project").size(21).font(SERIF),
-                text(if owner {"Connect Codex, Claude Code or another MCP client. Choose a sponsor and grant access to this channel only."} else {"Ask your workspace owner to connect an agent to this project."}).size(15).style(style::muted)
+                text(if owner {"Create a connection for Codex, Claude Code or another MCP client. You can also reuse a connection if its sponsor has access here."} else {"Ask your workspace owner to connect an agent to this project."}).size(15).style(style::muted)
             ].spacing(13).max_width(445);
             list = list.push(style::raised(
                 container(guide).padding(30).width(Fill).style(style::panel),
             ));
         }
         column![
-            text("Each agent has its own identity and token. Last MCP use includes desktop access checks.").size(14).style(style::muted),
+            text("Access applies to this project. Rotation and revocation affect every project on a connection.").size(14).style(style::muted),
             scrollable(list).height(Fill)
         ].spacing(15).into()
     }
 
     fn agent_create(&self) -> El<'_> {
-        let [name, level, sponsor] = &self.fields;
-        let sponsors: Vec<_> = self
-            .people
-            .iter()
-            .filter(|p| {
-                matches!(p.role.as_str(), "owner" | "member")
-                    && !p.pending
-                    && p.channel_id.as_ref().is_none_or(|c| c == &self.channel)
-            })
-            .map(|p| OptionRow::new(&p.id, &p.name))
-            .collect();
-        let ready = !name.trim().is_empty() && sponsors.iter().any(|p| p.id == *sponsor);
-        let left = column![
-            label("AGENT NAME"),
-            text_input("e.g. Research assistant", name)
+        let [name, level, selected_id] = &self.fields;
+        let creating = self.agent_page == AgentPage::Create;
+        let (left, ready) = if creating {
+            let sponsors: Vec<_> = self
+                .people
+                .iter()
+                .filter(|p| {
+                    matches!(p.role.as_str(), "owner" | "member")
+                        && !p.pending
+                        && p.channel_id.as_ref().is_none_or(|c| c == &self.channel)
+                })
+                .map(|p| OptionRow::new(&p.id, &p.name))
+                .collect();
+            let ready = !name.trim().is_empty() && sponsors.iter().any(|p| p.id == *selected_id);
+            let left = column![
+                label("AGENT NAME"),
+                text_input("e.g. Research assistant", name)
+                    .on_input(|v| Msg::Field(0, v))
+                    .padding(10)
+                    .size(14)
+                    .style(style::input),
+                space().height(6),
+                label("HUMAN SPONSOR"),
+                dropdown(sponsors, selected_id, 2),
+                text("Removing the sponsor revokes this agent’s access.")
+                    .size(13)
+                    .style(style::muted)
+            ]
+            .spacing(10)
+            .width(Fill);
+            (left, ready)
+        } else {
+            let mut left = column![label("MCP CONNECTION")].spacing(10).width(Fill);
+            let ready = if let AgentPage::Edit(id) = &self.agent_page {
+                let agent = self.project_agent(id).expect("selected project agent");
+                left = left.push(text(&agent.name).font(BOLD));
+                true
+            } else {
+                let choices: Vec<_> = self
+                    .people
+                    .iter()
+                    .filter(|p| self.reusable(p))
+                    .map(|p| OptionRow::new(&p.id, &p.name))
+                    .collect();
+                let selected = choices.iter().any(|p| p.id == *selected_id);
+                left = left.push(dropdown(choices, selected_id, 2));
+                selected
+            };
+            let alias = text_input("Use connection name", name)
                 .on_input(|v| Msg::Field(0, v))
                 .padding(10)
                 .size(14)
-                .style(style::input),
-            space().height(6),
-            label("HUMAN SPONSOR"),
-            dropdown(sponsors, sponsor, 2),
-            text("Removing the sponsor revokes this agent’s access.")
-                .size(13)
-                .style(style::muted)
-        ]
-        .spacing(10)
-        .width(Fill);
+                .style(style::input);
+            let hint = text(
+                "The alias appears in this project. The connection keeps its token and sponsor.",
+            )
+            .size(13)
+            .style(style::muted);
+            left = left
+                .push(space().height(6))
+                .push(label("PROJECT ALIAS (OPTIONAL)"))
+                .push(alias)
+                .push(hint);
+            if let AgentPage::Edit(id) = &self.agent_page
+                && self.project_agent(id).is_some_and(|p| p.grants.len() > 1)
+            {
+                left = left.push(action(
+                    "Remove from project",
+                    Msg::Agents(AgentPage::Remove(id.clone())),
+                    Button::Outlined,
+                ));
+            }
+            (left, ready)
+        };
         let options = [
             ("read_only", "Read only"),
             ("contributor", "Contributor"),
@@ -273,7 +351,11 @@ impl Board {
             );
         }
         let submit = action(
-            "Create token and continue",
+            if creating {
+                "Create token and continue"
+            } else {
+                "Save project access"
+            },
             ready.then_some(Msg::AgentSubmit),
             Button::Primary,
         )
@@ -282,10 +364,14 @@ impl Board {
             row![left, right].spacing(36),
             rule::horizontal(1),
             row![
-                text("Save the token on the next screen.")
-                    .size(13)
-                    .style(style::muted)
-                    .width(Fill),
+                text(if creating {
+                    "Save the token on the next screen."
+                } else {
+                    "Changes take effect immediately."
+                })
+                .size(13)
+                .style(style::muted)
+                .width(Fill),
                 submit
             ]
             .align_y(Vertical::Center)
@@ -299,15 +385,20 @@ impl Board {
     }
 
     fn confirm_agent<'a>(&'a self, agent: &'a Person) -> El<'a> {
-        let (what, hint) = if matches!(self.agent_page, AgentPage::Rotate(_)) {
+        let (what, hint) = if matches!(self.agent_page, AgentPage::Remove(_)) {
+            (
+                "Remove from project",
+                "The connection will lose access to this project. Its token will keep working in other projects.",
+            )
+        } else if matches!(self.agent_page, AgentPage::Rotate(_)) {
             (
                 "Rotate token",
-                "The old token will stop working immediately. Update the client with the new token to keep this agent’s identity and history.",
+                "The old token will stop working in every project. Update the client with the new token to keep this agent’s identity and history.",
             )
         } else {
             (
                 "Revoke access",
-                "This agent will lose access immediately. Its earlier posts and results will stay in the project.",
+                "This connection will lose access to every project immediately. Its earlier posts and results will stay in the project.",
             )
         };
         let confirm = column![
@@ -353,6 +444,10 @@ impl Board {
                 .as_str()
                 .unwrap_or("change")
                 .replace('_', " ");
+            let op = match event["project_alias"].as_str() {
+                Some(alias) => format!("{op} · {alias}"),
+                None => op,
+            };
             let op = match event["reported_subagent"].as_str() {
                 Some(name) => format!("{op} · {name} (self-reported)"),
                 None => op,

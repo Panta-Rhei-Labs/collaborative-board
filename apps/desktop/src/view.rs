@@ -718,15 +718,21 @@ impl Board {
                 for person in self.people.iter().filter(|p| {
                     p.id != self.directory.actor.id
                         && if handoff {
-                            p.channel_id
-                                .as_ref()
-                                .is_none_or(|channel| channel == &self.channel)
+                            p.in_project(&self.channel)
                         } else {
                             p.role != "owner"
                         }
                 }) {
                     form = form.push(choice(
-                        format!("{} · {}", person.name, person.role),
+                        format!(
+                            "{} · {}",
+                            if handoff {
+                                person.project_name(&self.channel)
+                            } else {
+                                &person.name
+                            },
+                            person.role
+                        ),
                         Msg::Field(0, person.id.clone()),
                         a == &person.id,
                     ));
