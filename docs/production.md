@@ -17,7 +17,9 @@ Keep these settings in the Railway service.
 | `BOARD_S3_ENDPOINT`, `BOARD_S3_REGION`, `BOARD_S3_BUCKET` | Project S3 endpoint, matching region and private bucket |
 | `BOARD_S3_ACCESS_KEY_ID`, `BOARD_S3_SECRET_ACCESS_KEY` | Dedicated server credentials. Supabase S3 keys can access every bucket in the project. |
 
-Apply [schema changes](../supabase/migrations/) and [runtime grants](../scripts/grant-runtime.sql) separately before promotion. Keep migration credentials, `BOARD_MIGRATE` and `BOARD_ADMIN_TOKEN` out of the service. Plan backward-compatible changes so the prior image can still use the database during rollback.
+Apply [schema changes](../supabase/migrations/) and [runtime grants](../scripts/grant-runtime.sql) separately from API startup. Keep migration credentials, `BOARD_MIGRATE` and `BOARD_ADMIN_TOKEN` out of the service. The [connection grant migration](specs/data.md#upgrade-to-connection-grants) requires a maintenance window and a matched restore for rollback. Stop older API instances before applying it, or drain the old version with an exclusive database lock during a coordinated cutover.
+
+For a coordinated Railway deployment, stage the migration and grants in one transaction. Confirm the deployment health check uses `/healthz`. Start the checked build first. The new process waits up to 180 seconds for the schema and grants before binding its listener. When it reaches that wait, take an access exclusive lock on `board.principals` before the backfill. This drains earlier authenticated operations. Commit the migration and grants together. Old authenticated calls will fail until traffic switches because the previous server requires the removed column. Confirm the new revision serves authenticated requests as well as health checks.
 
 For [project removal](specs/data.md#project-removal), drain older writers before enabling the new API. On existing installations, after migrating, grant `DELETE` on `board.channels` and `SELECT, INSERT, DELETE` on `board.pending_object_deletions` to the runtime role. These grants can be applied without rotating the login. Confirm that storage permits deleting managed objects.
 

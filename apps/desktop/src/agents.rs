@@ -5,6 +5,9 @@ pub(crate) enum AgentPage {
     #[default]
     Directory,
     Create,
+    Reuse,
+    Edit(String),
+    Remove(String),
     Setup(String),
     Tools,
     Activity(String),
@@ -14,11 +17,19 @@ pub(crate) enum AgentPage {
 
 impl Board {
     pub(crate) fn project_agent(&self, id: &str) -> Option<&Person> {
-        self.people.iter().find(|p| {
-            p.id == id
-                && p.role == "agent"
-                && p.channel_id.as_deref() == Some(self.channel.as_str())
-        })
+        self.people
+            .iter()
+            .find(|p| p.id == id && p.role == "agent" && p.in_project(&self.channel))
+    }
+
+    pub(crate) fn reusable(&self, agent: &Person) -> bool {
+        agent.role == "agent"
+            && !agent.grants.is_empty()
+            && !agent.in_project(&self.channel)
+            && self
+                .people
+                .iter()
+                .any(|p| Some(&p.id) == agent.sponsor_id.as_ref() && p.in_project(&self.channel))
     }
 
     pub(crate) fn clear_agent_token(&mut self) {
@@ -59,6 +70,16 @@ impl Board {
                 self.fields[1] = "read_only".into();
                 self.fields[2] = self.directory.actor.id.clone();
             }
+            AgentPage::Reuse => self.fields[1] = "read_only".into(),
+            AgentPage::Edit(id) => {
+                if let Some(grant) = self.project_agent(id).and_then(|p| p.grant(&self.channel)) {
+                    self.fields = [
+                        grant.alias.clone().unwrap_or_default(),
+                        grant.permission.clone(),
+                        id.clone(),
+                    ];
+                }
+            }
             AgentPage::Tools => {
                 self.tool_open.clear();
                 self.tool_query.clear();
@@ -89,13 +110,34 @@ impl Board {
         let Some(api) = self.api.clone() else {
             return Task::none();
         };
-        let [name, permission, sponsor] = &self.fields;
+        let [name, permission, selected] = &self.fields;
+        let project_path = |id: &str| format!("principals/{id}/projects/{}", self.channel);
+        let save_grant = |id: &str| {
+            let alias = name.trim();
+            (
+                Method::PUT,
+                project_path(id),
+                json!({"alias":(!alias.is_empty()).then_some(alias),"permission":permission}),
+            )
+        };
         let (method, path, payload) = match &self.agent_page {
-            AgentPage::Create if !name.trim().is_empty() && !sponsor.is_empty() => (
+            AgentPage::Create if !name.trim().is_empty() && !selected.is_empty() => (
                 Method::POST,
                 "principals".into(),
-                json!({"name":name.trim(),"role":"agent","channel_id":self.channel,"permission":permission,"sponsor_id":sponsor}),
+                json!({"name":name.trim(),"role":"agent","channel_id":self.channel,"permission":permission,"sponsor_id":selected}),
             ),
+            AgentPage::Reuse
+                if self
+                    .people
+                    .iter()
+                    .any(|p| p.id == *selected && self.reusable(p)) =>
+            {
+                save_grant(selected)
+            }
+            AgentPage::Edit(id) if self.project_agent(id).is_some() => save_grant(id),
+            AgentPage::Remove(id) if self.project_agent(id).is_some_and(|p| p.grants.len() > 1) => {
+                (Method::DELETE, project_path(id), json!({}))
+            }
             AgentPage::Rotate(id) if self.project_agent(id).is_some() => {
                 (Method::POST, format!("principals/{id}/rotate"), json!({}))
             }
@@ -155,6 +197,45 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_access_follows_the_connection_and_sponsor() {
+        let mut board = Board {
+            channel: "first".into(),
+            api: Some(Api::new("http://127.0.0.1:3000", "fixture").unwrap()),
+            ..Board::default()
+        };
+        board.project.channel = Some(api::Channel {
+            id: "first".into(),
+            name: "First".into(),
+            context: String::new(),
+            cursor: 0,
+        });
+        let agent: Person = serde_json::from_value(json!({
+            "role":"agent","name":"Codex","id":"a","sponsor_id":"human",
+            "grants":[{"channel_id":"first","alias":"Reviewer","permission":"contributor"},
+                      {"channel_id":"second","alias":null,"permission":"read_only"}]
+        }))
+        .unwrap();
+        board.people = vec![
+            agent.clone(),
+            Person {
+                id: "human".into(),
+                role: "member".into(),
+                ..Default::default()
+            },
+        ];
+        assert!(!board.reusable(&agent));
+        assert_eq!(board.person("a"), "Reviewer");
+        let _ = board.show_agents(AgentPage::Edit("a".into()));
+        assert_eq!(board.fields, ["Reviewer", "contributor", "a"]);
+        assert_eq!(agent.project_name("second"), "Codex");
+        board.channel = "third".into();
+        assert!(board.project_agent("a").is_none());
+        assert!(board.reusable(&agent));
+        board.people[1].channel_id = Some("first".into());
+        assert!(!board.reusable(&agent));
+    }
 
     #[test]
     fn dismissing_a_load_failure_preserves_the_new_token() {

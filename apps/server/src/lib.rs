@@ -206,6 +206,7 @@ async fn dispatch(app: &App, token: &str, op: &str, args: Value) -> Result<(Valu
                 _ => required(&args, "channel_id", 64)?,
             };
             authorize(&mut tx, &actor, channel).await?;
+            actor.check_project(channel, op)?;
             match op {
                 "get_changes" => streams::page(&mut tx, &actor, channel, &args).await?,
                 "list_artifacts" | "get_artifact" => {
@@ -288,7 +289,7 @@ async fn write(
             .fetch_one(&mut *db)
             .await?;
     sqlx::query(
-        "INSERT INTO events(channel_id,cursor,actor_id,operation,result,reported_subagent) VALUES ($1,$2,$3,$4,$5,$6)",
+        "INSERT INTO events(channel_id,cursor,actor_id,operation,result,reported_subagent,project_alias) VALUES ($1,$2,$3,$4,$5,$6,$7)",
     )
     .bind(channel)
     .bind(cursor)
@@ -296,6 +297,7 @@ async fn write(
     .bind(op)
     .bind(&result)
     .bind(reported)
+    .bind(actor.project_alias(channel))
     .execute(&mut *db)
     .await?;
     sqlx::query("INSERT INTO receipts(actor_id,operation,key,channel_id,cursor,digest) VALUES ($1,$2,$3,$4,$5,$6)")

@@ -36,7 +36,37 @@ pub struct Person {
     pub last_seen_at: Option<String>,
     pub permission: Option<String>,
     #[serde(default)]
+    pub grants: Vec<ProjectGrant>,
+    #[serde(default)]
     pub pending: bool,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ProjectGrant {
+    pub channel_id: String,
+    pub permission: String,
+    pub alias: Option<String>,
+}
+
+impl Person {
+    pub fn grant(&self, channel: &str) -> Option<&ProjectGrant> {
+        self.grants.iter().find(|grant| grant.channel_id == channel)
+    }
+
+    pub fn in_project(&self, channel: &str) -> bool {
+        if self.role == "agent" {
+            self.grant(channel).is_some()
+                || (self.grants.is_empty() && self.channel_id.as_deref() == Some(channel))
+        } else {
+            self.channel_id.as_deref().is_none_or(|id| id == channel)
+        }
+    }
+
+    pub fn project_name(&self, channel: &str) -> &str {
+        self.grant(channel)
+            .and_then(|g| g.alias.as_deref())
+            .unwrap_or(&self.name)
+    }
 }
 
 #[derive(Clone, Deserialize)]

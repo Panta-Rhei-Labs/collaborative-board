@@ -65,6 +65,7 @@ impl Object {
     }
 
     fn check_pending(&self, actor: &Actor) -> Result<()> {
+        actor.check_project(&self.channel_id, "upload_artifact")?;
         if self.actor_id != actor.id {
             return Err(Error::not_found());
         }
