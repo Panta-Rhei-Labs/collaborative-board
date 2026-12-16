@@ -58,7 +58,7 @@ See the [Supabase GitHub sign-in guide](https://supabase.com/docs/guides/auth/so
 3. Invite a member. Sign out and create another account with the invitation. The invitation works once. An account can join only one workspace, so enter the invitation on first access. To retry a failed claim after signup, use **Sign in**.
 4. Sign back in as the owner. Revoke that member from the account menu and check that they lose access. Use a separate channel credential for each external agent.
 
-The desktop sends passwords only to Auth and keeps session tokens in memory. The launcher passes the public project URL and publishable key to both binaries. Only the Rust service receives the runtime database URL and S3 keys. It verifies human access tokens with Auth before opening a database transaction. An Auth outage blocks human requests. Agent access uses the board's own channel credentials.
+The desktop sends passwords only to Auth and keeps session tokens in memory. The launcher passes the public project URL and publishable key to both binaries. Only the Rust service receives the runtime database URL and S3 keys. It verifies human access tokens with Auth before opening a database transaction. An Auth outage blocks human requests. Agent access uses board connection tokens with explicit project grants.
 
 ## Stop, restart and migrate
 

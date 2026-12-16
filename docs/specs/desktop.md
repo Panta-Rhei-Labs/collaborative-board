@@ -10,7 +10,7 @@ An expanded invitation requires a code. A failed attempt retains the code for re
 
 ## Agent acceptance
 
-Check the [Agents tab](../desktop-use.md#manage-project-agents) in both themes at both window sizes. Start with a thread open, create a read-only agent, test the credential and confirm that switching tabs discards the token and restores the thread. Search the catalog for `get_context`, inspect its arguments, rotate the credential and revoke it. Never capture a fresh token in screenshots or logs.
+Check the [Agents tab](../desktop-use.md#manage-project-agents) in both themes at both window sizes. Start with a thread open, create a read-only agent, test the credential and confirm that switching tabs discards the token and restores the thread. In a second project, reuse the same connection, give it a different alias and permission, then remove only that project. Verify the first project still works. Search the catalog for `get_context`, inspect its arguments, rotate the credential and revoke it. Never capture a fresh token in screenshots or logs.
 
 ## Interaction
 
@@ -34,7 +34,7 @@ Separate the sidebar, dotted graph and thread with thin rules. Use 9 px corners 
 
 Use a thin outline for secondary actions such as Record, Upload and Save. Reserve the solid fill for the main action in each pane. Keep navigation and menu items quiet until hover. Use dropdowns for sponsor, access level and relationship. Show the allowed actions below the access level. Filter source ideas by title and exclude the current idea. Group mutually exclusive filters and setup formats on a single inset surface.
 
-At 1020 × 600, verify that [Activity, Setup, Rotate token and Revoke](../project-agents.png) stay on one line with icons and labels. Keep a divider before Revoke. Try a long agent name without spaces and confirm it wraps clear of the actions. Check that members see only Activity and Setup. Switch repeatedly from Chat and Ideas to Agents and check for leftover marks under the cards. Confirm that disabled, hovered and pressed buttons remain distinguishable in both themes.
+At 1020 × 600, verify that [Activity, Setup, Access, Rotate token and Revoke](../project-agents.png) stay on one line with icons and labels. Keep a divider before Revoke. Try a long agent name without spaces and confirm it wraps clear of the actions. Check that members see only Activity and Setup. Switch repeatedly from Chat and Ideas to Agents and check for leftover marks under the cards. Confirm that disabled, hovered and pressed buttons remain distinguishable in both themes.
 
 | Theme | Paper | Ink | Sidebar | Canvas | Divider |
 |---|---|---|---|---|---|

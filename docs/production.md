@@ -17,7 +17,7 @@ Keep these settings in the Railway service.
 | `BOARD_S3_ENDPOINT`, `BOARD_S3_REGION`, `BOARD_S3_BUCKET` | Project S3 endpoint, matching region and private bucket |
 | `BOARD_S3_ACCESS_KEY_ID`, `BOARD_S3_SECRET_ACCESS_KEY` | Dedicated server credentials. Supabase S3 keys can access every bucket in the project. |
 
-Apply [schema changes](../supabase/migrations/) and [runtime grants](../scripts/grant-runtime.sql) separately before promotion. Keep migration credentials, `BOARD_MIGRATE` and `BOARD_ADMIN_TOKEN` out of the service. Plan backward-compatible changes so the prior image can still use the database during rollback.
+Apply [schema changes](../supabase/migrations/) and [runtime grants](../scripts/grant-runtime.sql) separately before promotion. Keep migration credentials, `BOARD_MIGRATE` and `BOARD_ADMIN_TOKEN` out of the service. The [connection grant migration](specs/data.md#upgrade-to-connection-grants) requires a maintenance window and a matched restore for rollback. Stop older API instances before applying it.
 
 For [project removal](specs/data.md#project-removal), drain older writers before enabling the new API. On existing installations, after migrating, grant `DELETE` on `board.channels` and `SELECT, INSERT, DELETE` on `board.pending_object_deletions` to the runtime role. These grants can be applied without rotating the login. Confirm that storage permits deleting managed objects.
 
