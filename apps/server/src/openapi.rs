@@ -1,4 +1,4 @@
-//! Project the shared command schemas onto REST paths, headers and query fields.
+//! Generate HTTP operation and compatibility request schemas from the MCP catalog.
 
 use axum::{body::Bytes, http::header::CONTENT_TYPE, response::IntoResponse};
 use serde_json::{Value, json};
@@ -9,7 +9,7 @@ pub(super) async fn serve() -> impl IntoResponse {
     ([(CONTENT_TYPE, "application/json")], BODY.clone())
 }
 
-const SHARED: &[(&str, &str, &str)] = &[
+const COMPATIBILITY: &[(&str, &str, &str)] = &[
     ("get", "/v1/channels", "list_channels"),
     ("get", "/v1/principals", "list_principals"),
     ("get", "/v1/channels/{channel_id}/changes", "get_changes"),
@@ -49,10 +49,9 @@ const SHARED: &[(&str, &str, &str)] = &[
 fn document() -> Value {
     let mut paths = json!({});
     let mut catalog = Vec::new();
-    for &(method, path, name) in SHARED {
-        let tool = crate::mcp::tools()
-            .find(|tool| tool.name == name)
-            .expect("shared operation");
+    for tool in crate::mcp::tools() {
+        let name = tool.name.as_ref();
+        let path = format!("/v1/operations/{name}");
         let mut schema = tool.schema_as_json_value();
         inline_definitions(
             &mut schema,
@@ -62,15 +61,26 @@ fn document() -> Value {
             "name":name, "description":tool.description, "inputSchema":schema,
             "annotations":tool.annotations,
             "permission":crate::identity::minimum_permission(name),
-            "rest":format!("{} {path}", method.to_ascii_uppercase()),
+            "rest":format!("POST {path}"),
         }));
-        paths[path][method] = operation(
-            name,
-            tool.description.as_deref().unwrap_or(name),
-            method,
-            path,
-            schema,
-        );
+        paths[path]["post"] = json!({
+            "operationId":format!("invoke_{name}"),
+            "summary":tool.description,
+            "requestBody":{"required":true,"content":{"application/json":{"schema":schema}}},
+            "responses":{
+                "200":{"description":"OK","content":{"application/json":{"schema":{"type":"object"}}}},
+                "default":{"$ref":"#/components/responses/Failure"}
+            }
+        });
+        if let Some(&(method, path, _)) = COMPATIBILITY.iter().find(|(_, _, op)| *op == name) {
+            paths[path][method] = operation(
+                name,
+                tool.description.as_deref().unwrap_or(name),
+                method,
+                path,
+                schema,
+            );
+        }
     }
     administration(&mut paths);
     transfers(&mut paths);
@@ -88,7 +98,7 @@ fn document() -> Value {
         "security":[{"principal":[]}],
         "components":{
             "securitySchemes":{
-                "principal":{"type":"http","scheme":"bearer","description":"Supabase user access token, scoped agent credential, or standalone board token"},
+                "principal":{"type":"http","scheme":"bearer","description":"Workspace owner, member or scoped agent token"},
                 "provisioning":{"type":"http","scheme":"bearer","description":"Server provisioning token"}
             },
             "responses":{"Failure":{"description":"Request rejected. Application errors carry a stable error code.",
@@ -220,14 +230,6 @@ fn administration(paths: &mut Value) {
     paths[path]["get"] = directory;
 
     let text = json!({"type":"string","minLength":1});
-    let session = "/v1/session";
-    paths[session]["post"] = operation(
-        "open_session",
-        "Open an existing Supabase membership, create a personal workspace or claim a member invitation.",
-        "post",
-        session,
-        json!({"type":"object", "properties":{"name":text,"invite_token":text}}),
-    );
     let workspace = "/v1/workspaces";
     let mut provision = operation(
         "create_workspace",
@@ -382,9 +384,21 @@ mod tests {
             }
         }
         for tool in crate::mcp::tools() {
-            assert!(operations.contains(tool.name.as_ref()));
+            let path = format!("/v1/operations/{}", tool.name);
+            let request = &doc["paths"][path]["post"]["requestBody"];
+            let body = &request["content"]["application/json"]["schema"];
+            let entry = doc["x-mcp-tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["name"] == tool.name.as_ref())
+                .unwrap();
+            assert_eq!(body, &entry["inputSchema"]);
         }
-        assert_eq!(operations.len(), 34);
+        for &(_, _, name) in COMPATIBILITY {
+            assert!(operations.contains(name));
+        }
+        assert_eq!(operations.len(), 33 + crate::mcp::tools().count());
         let access = &doc["paths"]["/v1/principals/{id}/projects/{channel_id}"];
         assert_eq!(
             access["put"]["requestBody"]["content"]["application/json"]["schema"]["required"],
@@ -393,7 +407,10 @@ mod tests {
         assert!(access["delete"].get("requestBody").is_none());
         assert!(operations.contains("delete_project"));
         assert!(crate::mcp::tools().all(|t| t.name != "delete_project"));
-        assert_eq!(doc["x-mcp-tools"].as_array().unwrap().len(), SHARED.len());
+        assert_eq!(
+            doc["x-mcp-tools"].as_array().unwrap().len(),
+            crate::mcp::tools().count()
+        );
         for tool in doc["x-mcp-tools"].as_array().unwrap() {
             assert_eq!(tool["inputSchema"]["type"], "object");
             assert!(tool["permission"].is_string());
@@ -443,7 +460,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|p| p["name"] == "q" && p["in"] == "query" && p["required"] == true)
+                .any(|p| p["name"] == "relation" && p["in"] == "query" && p["required"] == false)
         );
         let directory = &paths["/v1/directory"]["get"];
         assert!(directory["responses"]["200"]["headers"]["ETag"].is_object());

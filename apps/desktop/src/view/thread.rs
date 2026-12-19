@@ -101,6 +101,14 @@ impl Board {
         });
         let header = row![
             label("IDEA THREAD"),
+            action(
+                "Follow",
+                Msg::from(crate::community::Action::Follow(
+                    Some(idea.id.clone()),
+                    true
+                )),
+                Button::Ghost
+            ),
             space().width(Fill),
             button(icon(Icon::Close))
                 .padding(6)
@@ -171,6 +179,7 @@ impl Board {
                     "HANDOFF TO {}",
                     self.person(&handoff.recipient_id)
                 )))
+                .push(handoff.summary.as_ref().map(|s| text(s).font(BOLD)))
                 .push(text(&handoff.question))
                 .push(text(&handoff.next_action));
         }
@@ -184,6 +193,9 @@ impl Board {
         );
         for run in &idea.experiments {
             let mut result = column![text(&run.summary).font(BOLD).size(17)].spacing(8);
+            if let Some(rev) = &run.source_revision {
+                result = result.push(label(format!("Revision {rev}")));
+            }
             for metric in &run.metrics {
                 let measurement = measurement(metric);
                 if measurement != run.summary {

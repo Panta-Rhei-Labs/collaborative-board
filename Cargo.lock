@@ -519,10 +519,9 @@ dependencies = [
 
 [[package]]
 name = "collaborative-board-desktop"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
- "base64 0.22.1",
  "collaborative-board-domain",
  "hex",
  "iced",
@@ -533,23 +532,37 @@ dependencies = [
  "sha2 0.10.9",
  "tokio",
  "uuid",
- "webbrowser",
 ]
 
 [[package]]
 name = "collaborative-board-domain"
-version = "0.3.0"
+version = "0.4.0"
+
+[[package]]
+name = "collaborative-board-portability"
+version = "0.4.0"
+dependencies = [
+ "collaborative-board-storage",
+ "hex",
+ "object_store",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "collaborative-board-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "async-stream",
  "axum",
  "collaborative-board-domain",
+ "collaborative-board-storage",
  "hex",
  "object_store",
- "reqwest",
  "rmcp",
  "schemars",
  "serde",
@@ -559,6 +572,16 @@ dependencies = [
  "subtle",
  "tokio",
  "tower",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "collaborative-board-storage"
+version = "0.4.0"
+dependencies = [
+ "sqlx",
+ "tokio",
  "uuid",
 ]
 
@@ -1533,7 +1556,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
- "webpki-roots 1.0.12",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -2081,6 +2104,7 @@ version = "0.30.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e99fb7a497b1e3339bc746195567ed8d3e24945ecd636e3619d20b9de9e9149"
 dependencies = [
+ "cc",
  "pkg-config",
  "vcpkg",
 ]
@@ -3235,7 +3259,7 @@ dependencies = [
  "wasm-bindgen-futures",
  "wasm-streams",
  "web-sys",
- "webpki-roots 1.0.12",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -3924,7 +3948,6 @@ dependencies = [
  "memchr",
  "once_cell",
  "percent-encoding",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3934,8 +3957,6 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "url",
- "uuid",
- "webpki-roots 0.26.11",
 ]
 
 [[package]]
@@ -4015,7 +4036,6 @@ dependencies = [
  "stringprep",
  "thiserror 2.0.21",
  "tracing",
- "uuid",
  "whoami",
 ]
 
@@ -4053,7 +4073,6 @@ dependencies = [
  "stringprep",
  "thiserror 2.0.21",
  "tracing",
- "uuid",
  "whoami",
 ]
 
@@ -4079,7 +4098,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "url",
- "uuid",
 ]
 
 [[package]]
@@ -4901,31 +4919,6 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "webbrowser"
-version = "1.2.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13b31216ad837f3f4062538be333d8431d37c11832ef86924a3d0ad50defdc2f"
-dependencies = [
- "jni",
- "log",
- "ndk-context",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "url",
- "web-sys",
-]
-
-[[package]]
-name = "webpki-roots"
-version = "0.26.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "521bc38abb08001b01866da9f51eb7c5d647a19260e00054a8c7fd5f9e57f7a9"
-dependencies = [
- "webpki-roots 1.0.12",
 ]
 
 [[package]]

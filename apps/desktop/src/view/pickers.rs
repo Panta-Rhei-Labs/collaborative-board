@@ -32,20 +32,21 @@ pub(super) fn dropdown(options: Vec<OptionRow>, current: &str, field: usize) -> 
         .width(Fill)
         .text_size(14)
         .padding([10, 12])
-        .style(|theme: &Theme, state| {
-            let mut look = pick_list::default(theme, state);
-            look.border = look
-                .border
-                .rounded(7)
-                .color(if state == pick_list::Status::Active {
-                    style::line(theme)
-                } else {
-                    theme.palette().text
-                });
-            look.background = theme.palette().background.into();
-            look
-        })
+        .style(dropdown_style)
         .into()
+}
+
+pub(super) fn dropdown_style(theme: &Theme, state: pick_list::Status) -> pick_list::Style {
+    let mut look = pick_list::default(theme, state);
+    let edge = if state == pick_list::Status::Active {
+        style::line(theme)
+    } else {
+        theme.palette().text
+    };
+    look.border = look.border.width(1).rounded(7).color(edge);
+    look.background = theme.palette().background.into();
+    look.placeholder_color = style::muted(theme).color.unwrap_or(theme.palette().text);
+    look
 }
 
 pub(super) const RELATIONS: [(&str, &str); 6] = [

@@ -1,10 +1,11 @@
 //! Shared application boundary for HTTP and agent calls.
 mod files;
+mod http_api;
 mod identity;
 mod mcp;
 mod openapi;
 mod ops;
-mod rest;
+mod social;
 mod streams;
 
 use axum::{
@@ -13,23 +14,23 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-pub use identity::{Actor, authenticate, authorize, bearer};
+pub use collaborative_board_storage::{migrate, pool};
+pub use identity::{Actor, authenticate, authenticate_read, authorize, bearer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, postgres::PgPoolOptions};
-use std::time::Duration;
+use sqlx::SqlitePool;
 
-pub type Db = sqlx::PgConnection;
+pub type Db = sqlx::SqliteConnection;
 pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone)]
 pub struct App {
-    pub pool: PgPool,
+    pub pool: SqlitePool,
     pub storage: files::Storage,
+    object_locks: std::sync::Arc<files::ObjectLocks>,
     cleanup: std::sync::Arc<tokio::sync::Notify>,
     changes: tokio::sync::broadcast::Sender<streams::Change>,
     admin: Option<[u8; 32]>,
-    supabase: Option<identity::Supabase>,
 }
 
 #[derive(Debug)]
@@ -92,7 +93,7 @@ impl From<sqlx::Error> for Error {
                 Self::bad("invalid_record")
             }
             sqlx::Error::Database(e) => {
-                eprintln!("Database error SQLSTATE {:?}", e.code());
+                eprintln!("SQLite error code {:?}", e.code());
                 Self::internal()
             }
             _ => {
@@ -111,23 +112,8 @@ pub fn required<'a>(args: &'a Value, key: &str, max: usize) -> Result<&'a str> {
         .ok_or(Error::bad("invalid_input"))
 }
 
-pub async fn pool(url: &str) -> std::result::Result<PgPool, sqlx::Error> {
-    PgPoolOptions::new().max_connections(12).acquire_timeout(Duration::from_secs(5))
-        .after_connect(|db,_| Box::pin(async move {
-            sqlx::query("SELECT set_config('search_path','board',false),set_config('statement_timeout','15s',false),set_config('lock_timeout','5s',false)").execute(db).await?;
-            Ok(())
-        })).connect(url).await
-}
-
-pub async fn migrate(pool: &PgPool) -> std::result::Result<(), sqlx::migrate::MigrateError> {
-    sqlx::query("CREATE SCHEMA IF NOT EXISTS board")
-        .execute(pool)
-        .await?;
-    sqlx::migrate!("../../supabase/migrations").run(pool).await
-}
-
 impl App {
-    pub fn new(pool: PgPool, admin: Option<String>) -> Result<Self> {
+    pub fn new(pool: SqlitePool, admin: Option<String>) -> Result<Self> {
         if admin
             .as_ref()
             .is_some_and(|s| s.len() < 32 || !s.bytes().all(|b| b.is_ascii_graphic()))
@@ -137,9 +123,9 @@ impl App {
         Ok(Self {
             pool,
             storage: files::Storage::from_env()?,
+            object_locks: Default::default(),
             cleanup: Default::default(),
             changes: tokio::sync::broadcast::Sender::new(128),
-            supabase: identity::Supabase::from_env()?,
             admin: admin.map(|s| Sha256::digest(s.as_bytes()).into()),
         })
     }
@@ -154,7 +140,7 @@ pub fn router(app: Option<App>) -> Router {
         .merge(
             identity::routes()
                 .merge(streams::routes())
-                .merge(rest::routes())
+                .merge(http_api::routes())
                 .merge(files::routes())
                 .with_state(app.clone()),
         )
@@ -180,7 +166,18 @@ pub async fn call(app: &App, token: &str, op: &str, args: Value) -> Result<Value
 }
 
 async fn dispatch(app: &App, token: &str, op: &str, args: Value) -> Result<(Value, Actor)> {
-    let (mut tx, actor) = authenticate(app, token).await?;
+    // Uploaded objects are immutable. Verify outside SQLite, then repeat all
+    // authorization and pending-state checks within the publication transaction.
+    if op == "finalize_artifact" {
+        files::verify_upload(app, token, required(&args, "artifact_id", 64)?).await?;
+    }
+    // Take the writer slot before checking mutable authorization or revisions.
+    let (mut tx, actor) = match op {
+        "list_channels" | "list_principals" | "get_changes" | "list_artifacts" | "get_artifact"
+        | "list_ideas" | "get_idea" | "list_messages" | "search" | "get_context" | "list_dms"
+        | "list_activity" | "list_subscriptions" => authenticate_read(app, token).await?,
+        _ => authenticate(app, token).await?,
+    };
     let mut changed = None;
     actor.check_permission(op)?;
     let result = match op {
@@ -190,14 +187,14 @@ async fn dispatch(app: &App, token: &str, op: &str, args: Value) -> Result<(Valu
             let resolved: String;
             let channel = match op {
                 "get_idea" | "update_idea" | "link_ideas" | "record_experiment" | "handoff" => {
-                    resolved = sqlx::query_scalar("SELECT channel_id FROM ideas WHERE id=$1")
+                    resolved = sqlx::query_scalar("SELECT channel_id FROM ideas WHERE id=?1")
                         .bind(required(&args, "idea_id", 64)?)
                         .fetch_one(&mut *tx)
                         .await?;
                     resolved.as_str()
                 }
                 "get_artifact" | "finalize_artifact" => {
-                    resolved = sqlx::query_scalar("SELECT channel_id FROM artifacts WHERE id=$1")
+                    resolved = sqlx::query_scalar("SELECT channel_id FROM artifacts WHERE id=?1")
                         .bind(required(&args, "artifact_id", 64)?)
                         .fetch_one(&mut *tx)
                         .await?;
@@ -208,18 +205,24 @@ async fn dispatch(app: &App, token: &str, op: &str, args: Value) -> Result<(Valu
             authorize(&mut tx, &actor, channel).await?;
             actor.check_project(channel, op)?;
             match op {
+                "send_dm" | "mark_read" | "set_subscription" | "list_dms" | "list_activity"
+                | "list_subscriptions" => {
+                    // Private data never enters the project change feed.
+                    social::run(&mut tx, &actor, channel, op, &args).await?
+                }
                 "get_changes" => streams::page(&mut tx, &actor, channel, &args).await?,
                 "list_artifacts" | "get_artifact" => {
-                    files::run(app, &mut tx, &actor, channel, op, &args).await?
+                    files::run(&mut tx, &actor, channel, op, &args).await?
                 }
                 "list_ideas" | "get_idea" | "list_messages" | "search" | "get_context" => {
                     ops::run(app, &mut tx, &actor, channel, op, &args).await?
                 }
                 "upload_artifact" | "finalize_artifact" | "update_channel" | "post_message"
                 | "create_idea" | "update_idea" | "link_ideas" | "record_experiment"
-                | "handoff" => {
+                | "handoff" | "react" => {
                     let (value, fresh) = write(app, &mut tx, &actor, channel, op, &args).await?;
                     if fresh {
+                        social::notify(&mut tx, &actor, channel, op, &value).await?;
                         changed = Some(channel.to_owned());
                     }
                     value
@@ -235,16 +238,8 @@ async fn dispatch(app: &App, token: &str, op: &str, args: Value) -> Result<(Valu
     Ok((result, actor))
 }
 
-async fn write(
-    app: &App,
-    db: &mut Db,
-    actor: &Actor,
-    channel: &str,
-    op: &str,
-    args: &Value,
-) -> Result<(Value, bool)> {
-    let key = required(args, "idempotency_key", 160)?;
-    let reported = match &args["reported_subagent"] {
+pub(crate) fn reported_subagent<'a>(actor: &Actor, args: &'a Value) -> Result<Option<&'a str>> {
+    Ok(match &args["reported_subagent"] {
         Value::Null => None,
         _ if actor.role != "agent" => return Err(Error::forbidden()),
         Value::String(name)
@@ -258,18 +253,36 @@ async fn write(
             Some(name.as_str())
         }
         _ => return Err(Error::bad("invalid_subagent")),
-    };
+    })
+}
+
+fn command_digest(args: &Value) -> Result<Vec<u8>> {
     let mut canonical = args.clone();
     canonical.sort_all_objects();
-    let digest =
-        Sha256::digest(serde_json::to_vec(&canonical).map_err(|_| Error::internal())?).to_vec();
-    // Serialize only writers in this project. A cursor can never pass an uncommitted write.
-    sqlx::query("SELECT id FROM channels WHERE id=$1 FOR UPDATE")
-        .bind(channel)
-        .fetch_one(&mut *db)
-        .await?;
-    let prior:Option<(Vec<u8>,Value)>=sqlx::query_as("SELECT r.digest,e.result FROM receipts r JOIN events e USING (channel_id,cursor) WHERE r.actor_id=$1 AND r.operation=$2 AND r.key=$3")
-        .bind(&actor.id).bind(op).bind(key).fetch_optional(&mut *db).await?;
+    let bytes = serde_json::to_vec(&canonical).map_err(|_| Error::internal())?;
+    Ok(Sha256::digest(bytes).to_vec())
+}
+
+async fn write(
+    app: &App,
+    db: &mut Db,
+    actor: &Actor,
+    channel: &str,
+    op: &str,
+    args: &Value,
+) -> Result<(Value, bool)> {
+    let key = required(args, "idempotency_key", 160)?;
+    let reported = reported_subagent(actor, args)?;
+    let digest = command_digest(args)?;
+    let prior: Option<(Vec<u8>, Value)> = sqlx::query_as(
+        "SELECT r.digest,e.result FROM receipts r JOIN events e USING (channel_id,cursor)
+         WHERE r.actor_id=?1 AND r.operation=?2 AND r.key=?3",
+    )
+    .bind(&actor.id)
+    .bind(op)
+    .bind(key)
+    .fetch_optional(&mut *db)
+    .await?;
     if let Some((old, result)) = prior {
         if old != digest {
             return Err(Error::conflict("key_conflict"));
@@ -277,19 +290,18 @@ async fn write(
         return Ok((result, false));
     }
     let result = match op {
-        "upload_artifact" | "finalize_artifact" => {
-            files::run(app, db, actor, channel, op, args).await?
-        }
+        "upload_artifact" | "finalize_artifact" => files::run(db, actor, channel, op, args).await?,
+        "react" => social::run(db, actor, channel, op, args).await?,
         "update_channel" => streams::edit(db, actor, channel, args).await?,
         _ => ops::run(app, db, actor, channel, op, args).await?,
     };
     let cursor: i64 =
-        sqlx::query_scalar("UPDATE channels SET cursor=cursor+1 WHERE id=$1 RETURNING cursor")
+        sqlx::query_scalar("UPDATE channels SET cursor=cursor+1 WHERE id=?1 RETURNING cursor")
             .bind(channel)
             .fetch_one(&mut *db)
             .await?;
     sqlx::query(
-        "INSERT INTO events(channel_id,cursor,actor_id,operation,result,reported_subagent,project_alias) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+        "INSERT INTO events(channel_id,cursor,actor_id,operation,result,reported_subagent,project_alias) VALUES (?1,?2,?3,?4,?5,?6,?7)",
     )
     .bind(channel)
     .bind(cursor)
@@ -300,7 +312,7 @@ async fn write(
     .bind(actor.project_alias(channel))
     .execute(&mut *db)
     .await?;
-    sqlx::query("INSERT INTO receipts(actor_id,operation,key,channel_id,cursor,digest) VALUES ($1,$2,$3,$4,$5,$6)")
+    sqlx::query("INSERT INTO receipts(actor_id,operation,key,channel_id,cursor,digest) VALUES (?1,?2,?3,?4,?5,?6)")
         .bind(&actor.id).bind(op).bind(key).bind(channel).bind(cursor).bind(digest).execute(&mut *db).await?;
     Ok((result, true))
 }

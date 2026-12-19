@@ -1,9 +1,9 @@
 [workspace]
-members = ["apps/server", "apps/desktop", "crates/domain"]
+members = ["apps/desktop", "apps/server", "crates/domain", "crates/portability", "crates/storage"]
 resolver = "3"
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -11,7 +11,16 @@ publish = false
 [workspace.dependencies]
 collaborative-board-domain = { path = "crates/domain" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "macros"] }
+collaborative-board-storage = { path = "crates/storage" }
+hex = "0.4"
+object_store = { version = "0.12", features = ["aws"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio"] }
 tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
 tower = { version = "0.5", features = ["util"] }
 
 [workspace.lints.rust]

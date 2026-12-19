@@ -1,12 +1,12 @@
 /target/
+/data/
 .env
 .env.*
 !.env.example
-/supabase/.branches/
-/supabase/.temp/
 *.sqlite*
 *.pem
 *.key
+__pycache__/
+.ruff_cache/
 .DS_Store
 .idea/
-/data/

@@ -16,7 +16,8 @@ impl Board {
             let active = self.channel == channel.id;
             let item = row![
                 text("#").font(Font::MONOSPACE).size(16),
-                text(clip(&channel.name, 20))
+                text(&channel.name)
+                    .width(Fill)
                     .wrapping(text::Wrapping::WordOrGlyph)
                     .size(14)
                     .font(if active { BOLD } else { Font::DEFAULT })
@@ -37,19 +38,59 @@ impl Board {
         if owner {
             list = list.push(tool(Icon::Plus, "New channel", Msg::Open(Form::Channel)).width(Fill));
         }
+        if self.project.channel.is_some() {
+            list = list
+                .push(space().height(10))
+                .push(section("IN THIS PROJECT"));
+            for (name, tab, kind) in [
+                ("Activity inbox", Tab::Inbox, Icon::Activity),
+                ("Search", Tab::Find, Icon::Layers),
+            ] {
+                list = list.push(
+                    icon_button(
+                        kind,
+                        name,
+                        Msg::Tab(tab),
+                        if self.tab == tab {
+                            Button::Selected
+                        } else {
+                            Button::Ghost
+                        },
+                    )
+                    .width(Fill),
+                );
+            }
+        }
         list = list
             .push(space().height(13))
             .push(section("PEOPLE & AGENTS"));
         for person in self.people.iter().filter(|p| p.in_project(&self.channel)) {
+            let dm = self.project.channel.is_some() && person.id != self.directory.actor.id;
             list = list.push(
-                row![
-                    avatar(&person.role, 22.),
-                    text(clip(person.project_name(&self.channel), 19))
-                        .wrapping(text::Wrapping::WordOrGlyph)
-                        .size(14)
-                ]
-                .align_y(Vertical::Center)
-                .spacing(9)
+                button(
+                    row![
+                        avatar(&person.role, 22.),
+                        text(person.project_name(&self.channel))
+                            .width(Fill)
+                            .wrapping(text::Wrapping::WordOrGlyph)
+                            .size(14)
+                    ]
+                    .align_y(Vertical::Center)
+                    .spacing(9)
+                    .push(dm.then(|| icon(Icon::Chat))),
+                )
+                .width(Fill)
+                .style(
+                    if self.tab == Tab::Direct && self.community.peer == person.id {
+                        Button::Selected
+                    } else {
+                        Button::Ghost
+                    }
+                    .style(),
+                )
+                .on_press_maybe(
+                    dm.then(|| crate::community::Action::Peer(person.id.clone()).into()),
+                )
                 .padding([6, 8]),
             );
         }
