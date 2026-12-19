@@ -14,10 +14,12 @@ pub(super) struct ProjectGrant {
 pub(crate) fn minimum_permission(name: &str) -> &'static str {
     match name {
         "list_channels" | "list_principals" | "list_messages" | "get_context" | "search"
-        | "list_ideas" | "get_idea" | "list_artifacts" | "get_artifact" | "get_changes" => {
-            "read_only"
+        | "list_ideas" | "get_idea" | "list_artifacts" | "get_artifact" | "get_changes"
+        | "list_dms" | "list_activity" | "list_subscriptions" | "set_subscription"
+        | "mark_read" => "read_only",
+        "post_message" | "create_idea" | "update_idea" | "link_ideas" | "send_dm" | "react" => {
+            "contributor"
         }
-        "post_message" | "create_idea" | "update_idea" | "link_ideas" => "contributor",
         "record_experiment" | "handoff" | "upload_artifact" | "finalize_artifact" => "researcher",
         _ => "owner",
     }
@@ -40,11 +42,10 @@ impl Actor {
         }
     }
 
-    // The principal is already locked FOR SHARE. Grant edits take its exclusive
-    // lock, so this second statement sees the winning edit through commit.
+    // Use the same transaction snapshot as the principal lookup.
     pub(super) async fn load_grants(&mut self, db: &mut Db) -> Result<()> {
         self.grants = sqlx::query_as(
-            "SELECT channel_id,permission,alias FROM agent_grants WHERE agent_id=$1",
+            "SELECT channel_id,permission,alias FROM agent_grants WHERE agent_id=?1",
         )
         .bind(&self.id)
         .fetch_all(db)
@@ -115,7 +116,6 @@ pub(super) async fn grant<'a>(
     owner: &'a Actor,
     input: &'a Value,
     channel: &'a str,
-    supabase: bool,
 ) -> Result<Grant<'a>> {
     let permission = match input.get("permission") {
         None => "researcher",
@@ -139,12 +139,12 @@ pub(super) async fn grant<'a>(
         channel,
         alias,
     };
-    project.validate(db, &owner.workspace_id, supabase).await?;
+    project.validate(db, &owner.workspace_id).await?;
     Ok(project)
 }
 
 impl Grant<'_> {
-    async fn validate(&self, db: &mut Db, workspace: &str, supabase: bool) -> Result<()> {
+    async fn validate(&self, db: &mut Db, workspace: &str) -> Result<()> {
         if !matches!(self.permission, "read_only" | "contributor" | "researcher") {
             return Err(Error::bad("invalid_permission"));
         }
@@ -154,19 +154,16 @@ impl Grant<'_> {
         {
             return Err(Error::bad("invalid_alias"));
         }
-        // Hold the sponsor lock through insertion. A concurrent revocation either
-        // invalidates this grant first or sees the new agent in its cascade.
+        // This check and grant insertion share the writer transaction.
         sqlx::query(
             "SELECT id FROM principals
-         WHERE workspace_id=$1 AND id=$2 AND role IN ('owner','member') AND NOT revoked
-           AND (channel_id IS NULL OR channel_id=$3)
-           AND (supabase_user_id IS NOT NULL OR (NOT $4 AND token_hash NOT LIKE 'invite:%'))
-         FOR SHARE",
+         WHERE workspace_id=?1 AND id=?2 AND role IN ('owner','member') AND NOT revoked
+           AND (channel_id IS NULL OR channel_id=?3)
+           AND token_hash NOT LIKE 'invite:%'",
         )
         .bind(workspace)
         .bind(self.sponsor_id)
         .bind(self.channel)
-        .bind(supabase)
         .fetch_one(db)
         .await?;
         Ok(())
@@ -175,7 +172,7 @@ impl Grant<'_> {
     pub(super) async fn save(&self, db: &mut Db, workspace: &str, agent: &str) -> Result<()> {
         sqlx::query(
             "INSERT INTO agent_grants(workspace_id,agent_id,channel_id,permission,alias)
-             VALUES ($1,$2,$3,$4,$5) ON CONFLICT (agent_id,channel_id)
+             VALUES (?1,?2,?3,?4,?5) ON CONFLICT (agent_id,channel_id)
              DO UPDATE SET permission=excluded.permission,alias=excluded.alias",
         )
         .bind(workspace)
@@ -205,10 +202,9 @@ pub(super) async fn set_project(
     let (mut tx, actor) = authenticate(&app, bearer(&headers)?).await?;
     owner(&actor)?;
     super::authorize(&mut tx, &actor, &channel).await?;
-    // The sponsor is immutable. Lock it before the connection, like revocation.
     let sponsor: String = sqlx::query_scalar(
         "SELECT sponsor_id FROM principals
-         WHERE workspace_id=$1 AND id=$2 AND role='agent' AND NOT revoked",
+         WHERE workspace_id=?1 AND id=?2 AND role='agent' AND NOT revoked",
     )
     .bind(&actor.workspace_id)
     .bind(&id)
@@ -220,20 +216,17 @@ pub(super) async fn set_project(
         channel: &channel,
         alias: access.alias.as_deref().map(str::trim),
     };
-    project
-        .validate(&mut tx, &actor.workspace_id, app.supabase.is_some())
-        .await?;
-    lock_agent(&mut tx, &actor, &id).await?;
+    project.validate(&mut tx, &actor.workspace_id).await?;
     project.save(&mut tx, &actor.workspace_id, &id).await?;
     tx.commit().await?;
     app.notify(&actor.workspace_id, None);
     Ok(Json(json!({"id":id,"channel_id":channel})))
 }
 
-async fn lock_agent(db: &mut Db, actor: &Actor, id: &str) -> Result<()> {
+async fn require_active_agent(db: &mut Db, actor: &Actor, id: &str) -> Result<()> {
     sqlx::query(
-        "SELECT id FROM principals WHERE workspace_id=$1 AND id=$2
-                 AND role='agent' AND NOT revoked FOR UPDATE",
+        "SELECT id FROM principals WHERE workspace_id=?1 AND id=?2
+                 AND role='agent' AND NOT revoked",
     )
     .bind(&actor.workspace_id)
     .bind(id)
@@ -249,14 +242,14 @@ pub(super) async fn remove_project(
 ) -> Result<Json<Value>> {
     let (mut tx, actor) = authenticate(&app, bearer(&headers)?).await?;
     owner(&actor)?;
-    lock_agent(&mut tx, &actor, &id).await?;
-    sqlx::query("DELETE FROM agent_grants WHERE agent_id=$1 AND channel_id=$2 RETURNING agent_id")
+    require_active_agent(&mut tx, &actor, &id).await?;
+    sqlx::query("DELETE FROM agent_grants WHERE agent_id=?1 AND channel_id=?2 RETURNING agent_id")
         .bind(&id)
         .bind(&channel)
         .fetch_one(&mut *tx)
         .await?;
     let remaining: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_grants WHERE agent_id=$1)")
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_grants WHERE agent_id=?1)")
             .bind(&id)
             .fetch_one(&mut *tx)
             .await?;
@@ -284,9 +277,9 @@ mod tests {
             grants: vec![],
         };
         for (permission, count) in [
-            ("read_only", 10),
-            ("contributor", 14),
-            ("researcher", 18),
+            ("read_only", 15),
+            ("contributor", 21),
+            ("researcher", 25),
             ("owner", 0),
         ] {
             agent.grants = vec![ProjectGrant {
@@ -302,7 +295,10 @@ mod tests {
                 if permission == "read_only" {
                     assert_eq!(
                         tool.annotations.as_ref().unwrap().read_only_hint,
-                        Some(true)
+                        Some(!matches!(
+                            tool.name.as_ref(),
+                            "set_subscription" | "mark_read"
+                        ))
                     );
                 }
                 if permission == "contributor" {

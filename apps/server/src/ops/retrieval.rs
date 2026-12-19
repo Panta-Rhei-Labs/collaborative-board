@@ -3,23 +3,61 @@ use serde_json::{Value, json};
 
 pub(super) async fn search(db: &mut Db, channel: &str, args: &Value) -> Result<Value> {
     let page = Page::parse(args)?;
-    let q = required(args, "q", 256)?;
-    // Treat punctuation and wildcard characters literally, including '%' and '_'.
-    let hits = sqlx::query_scalar(
-        "SELECT to_jsonb(hit) FROM (
-             SELECT 'idea' AS kind,id,id AS idea_id,title AS text,updated_at AS created_at
-             FROM ideas WHERE channel_id=$1 AND strpos(lower(title || ' ' || hypothesis),lower($2))>0
+    let relation = optional(args, "relation", 32)?;
+    if let Some(name) = relation {
+        super::ideas::relation_kind(name)?;
+    }
+    // Trigram MATCH requires at least three characters. Short queries use a
+    // literal substring lookup instead. Never interpret user text as FTS syntax.
+    let (matches, needle) = if relation.is_some()
+        && (args["q"].is_null() || args["q"].as_str().is_some_and(|q| q.trim().is_empty()))
+    {
+        (
+            "SELECT 'idea' AS kind,id FROM endpoints WHERE ?2 IS NULL",
+            None,
+        )
+    } else {
+        let q = required(args, "q", 256)?;
+        if q.chars().count() < 3 {
+            (
+                "SELECT kind,id FROM search_fts WHERE channel_id=?1 AND instr(lower(body),lower(?2)) > 0",
+                Some(q.to_owned()),
+            )
+        } else {
+            (
+                "SELECT kind,id FROM search_fts WHERE channel_id=?1 AND search_fts MATCH ?2",
+                Some(format!("\"{}\"", q.replace('"', "\"\""))),
+            )
+        }
+    };
+    let hits = sqlx::query_scalar(&format!(
+        "WITH endpoints(id) AS (
+             SELECT subject_id FROM idea_links WHERE channel_id=?1 AND relation=?3
+             UNION SELECT object_id FROM idea_links WHERE channel_id=?1 AND relation=?3
+         ), matches AS MATERIALIZED ({matches}), hit(kind,id,idea_id,text,created_at) AS (
+             SELECT m.kind,i.id,i.id,i.title,i.updated_at FROM matches m
+             JOIN ideas i ON m.id=i.id WHERE m.kind='idea' AND i.channel_id=?1
              UNION ALL
-             SELECT 'message',id,idea_id,body,created_at FROM messages
-             WHERE channel_id=$1 AND strpos(lower(body),lower($2))>0
+             SELECT m.kind,p.id,p.idea_id,p.body,p.created_at FROM matches m
+             JOIN messages p ON m.id=p.id WHERE m.kind='message' AND p.channel_id=?1
              UNION ALL
-             SELECT 'experiment',id,idea_id,summary,created_at FROM experiments
-             WHERE channel_id=$1 AND strpos(lower(summary || ' ' || metrics::text),lower($2))>0
+             SELECT m.kind,e.id,e.idea_id,e.summary,e.created_at FROM matches m
+             JOIN experiments e ON m.id=e.id WHERE m.kind='experiment' AND e.channel_id=?1
              UNION ALL
-             SELECT 'handoff',id,idea_id,question,created_at FROM handoffs
-             WHERE channel_id=$1 AND strpos(lower(question || ' ' || next_action),lower($2))>0
-         ) hit ORDER BY created_at DESC,id DESC LIMIT $3 OFFSET $4"
-    ).bind(channel).bind(q).bind(page.limit+1).bind(page.offset).fetch_all(db).await?;
+             SELECT m.kind,h.id,h.idea_id,h.question,h.created_at FROM matches m
+             JOIN handoffs h ON m.id=h.id WHERE m.kind='handoff' AND h.channel_id=?1
+         )
+         SELECT json_object('kind',kind,'id',id,'idea_id',idea_id,'text',text,'created_at',created_at)
+         FROM hit WHERE ?3 IS NULL OR idea_id IN (SELECT id FROM endpoints)
+         ORDER BY created_at DESC,id DESC LIMIT ?4 OFFSET ?5"
+    ))
+    .bind(channel)
+    .bind(needle)
+    .bind(relation)
+    .bind(page.limit + 1)
+    .bind(page.offset)
+    .fetch_all(db)
+    .await?;
     Ok(page.finish(hits))
 }
 
@@ -59,7 +97,7 @@ pub(super) async fn context(db: &mut Db, channel: &str, args: &Value) -> Result<
         sqlx::query_as(include_str!("context.sql"))
             .bind(channel)
             .bind(idea)
-            .bind(sections(args)?)
+            .bind(sqlx::types::Json(sections(args)?))
             .bind(offset)
             .fetch_one(db)
             .await?;

@@ -16,7 +16,7 @@ use tokio::{
 };
 
 use super::storage::matches_digest;
-use crate::{Actor, App, Db, Error, Result, authenticate, authorize, bearer};
+use crate::{Actor, App, Db, Error, Result, authenticate, authenticate_read, authorize, bearer};
 
 // Limit concurrent buffered transfers independently of the database pool.
 static TRANSFERS: Semaphore = Semaphore::const_new(4);
@@ -55,8 +55,8 @@ impl Object {
     async fn load(db: &mut Db, actor: &Actor, id: &str) -> Result<Self> {
         let object: Self = sqlx::query_as(
             "SELECT channel_id, actor_id, size, sha256, uploaded_at IS NOT NULL AS uploaded,
-                    finalized_at IS NOT NULL AS ready, created_at + interval '24 hours' <= now() AS expired
-             FROM artifacts WHERE id=$1 AND workspace_id=$2 AND external_uri IS NULL",
+                    finalized_at IS NOT NULL AS ready, julianday(created_at) + 1 <= julianday('now') AS expired
+             FROM artifacts WHERE id=?1 AND workspace_id=?2 AND external_uri IS NULL",
         )
         .bind(id).bind(&actor.workspace_id).fetch_optional(&mut *db).await?
         .ok_or_else(Error::not_found)?;
@@ -91,7 +91,7 @@ async fn upload(
 ) -> Result<Json<Value>> {
     let token = bearer(&headers)?;
     let object = {
-        let (mut db, actor) = authenticate(&app, token).await?;
+        let (mut db, actor) = authenticate_read(&app, token).await?;
         actor.check_permission("upload_artifact")?;
         let object = Object::load(&mut db, &actor, &id).await?;
         object.check_pending(&actor)?;
@@ -112,41 +112,58 @@ async fn upload(
         return Err(Error::bad("artifact_integrity"));
     }
 
-    // Reauthorize after reading the request. Claim this key exactly once, even
-    // if two servers receive simultaneous retries. Roll back on storage error.
+    // Only one server owns this database. Recheck after buffering and waiting
+    // for earlier uploads. A concurrent project deletion queues removal of
+    // every reserved key, and cleanup waits on this same guard.
+    let _guard = app.object_locks.acquire(&id).await;
+    let (mut db, actor) = authenticate_read(&app, token).await?;
+    let current = Object::load(&mut db, &actor, &id).await?;
+    current.check_pending(&actor)?;
+    db.commit().await?;
+    if !current.uploaded {
+        app.storage.put(&current.path(&actor, &id), bytes).await?;
+    }
+
+    // A grant, reservation or project may have disappeared during remote I/O.
     let (mut tx, current) = authenticate(&app, token).await?;
-    current.check_permission("upload_artifact")?;
-    let current_object = Object::load(&mut tx, &current, &id).await?;
-    current_object.check_pending(&current)?;
-    // Finish any in-flight PUT before deletion can queue its object key.
-    sqlx::query("SELECT id FROM channels WHERE id=$1 FOR KEY SHARE")
-        .bind(&current_object.channel_id)
-        .fetch_one(&mut *tx)
-        .await?;
-    let claim = sqlx::query(
-        "UPDATE artifacts SET uploaded_at=now() WHERE id=$1 AND uploaded_at IS NULL
-           AND finalized_at IS NULL AND actor_id=$2",
+    Object::load(&mut tx, &current, &id)
+        .await?
+        .check_pending(&current)?;
+    sqlx::query(
+        "UPDATE artifacts SET uploaded_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND uploaded_at IS NULL
+           AND finalized_at IS NULL AND actor_id=?2",
     )
     .bind(&id)
     .bind(&current.id)
     .execute(&mut *tx)
     .await?;
-    if claim.rows_affected() == 1 {
-        app.storage
-            .put(&current_object.path(&current, &id), bytes)
-            .await?;
-    }
     tx.commit().await?;
     Ok(Json(json!({"id":id,"uploaded":true})))
 }
 
-pub(super) async fn finalize(
-    app: &App,
-    db: &mut Db,
-    actor: &Actor,
-    channel: &str,
-    id: &str,
-) -> Result<()> {
+pub(crate) async fn verify_upload(app: &App, token: &str, id: &str) -> Result<()> {
+    let (mut db, actor) = authenticate_read(app, token).await?;
+    actor.check_permission("finalize_artifact")?;
+    let object = Object::load(&mut db, &actor, id).await?;
+    db.commit().await?;
+    // An already published ID goes straight to the authenticated receipt check.
+    if object.ready {
+        return Ok(());
+    }
+    object.check_pending(&actor)?;
+    if !object.uploaded {
+        return Err(Error::conflict("upload_missing"));
+    }
+    let _permit = TRANSFERS
+        .try_acquire()
+        .map_err(|_| Error::conflict("transfer_busy"))?;
+    app.storage
+        .verified(&object.path(&actor, id), object.size, &object.sha256)
+        .await?;
+    Ok(())
+}
+
+pub(super) async fn finalize(db: &mut Db, actor: &Actor, channel: &str, id: &str) -> Result<()> {
     let object = Object::load(db, actor, id).await?;
     if object.channel_id != channel {
         return Err(Error::not_found());
@@ -155,16 +172,8 @@ pub(super) async fn finalize(
     if !object.uploaded {
         return Err(Error::conflict("upload_missing"));
     }
-    let _permit = TRANSFERS
-        .try_acquire()
-        .map_err(|_| Error::conflict("transfer_busy"))?;
-    // The key is private and already sealed. Publish the verified object by
-    // committing its metadata with the event and idempotency receipt.
-    app.storage
-        .verified(&object.path(actor, id), object.size, &object.sha256)
-        .await?;
     sqlx::query(
-        "UPDATE artifacts SET finalized_at=now() WHERE id=$1 AND finalized_at IS NULL RETURNING id",
+        "UPDATE artifacts SET finalized_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?1 AND finalized_at IS NULL RETURNING id",
     )
     .bind(id)
     .fetch_one(db)
@@ -179,7 +188,7 @@ async fn download(
 ) -> Result<impl IntoResponse> {
     let token = bearer(&headers)?;
     let (actor, object) = {
-        let (mut db, actor) = authenticate(&app, token).await?;
+        let (mut db, actor) = authenticate_read(&app, token).await?;
         let object = Object::load(&mut db, &actor, &id).await?;
         if !object.ready {
             return Err(Error::not_found());
@@ -195,7 +204,7 @@ async fn download(
         .verified(&object.path(&actor, &id), object.size, &object.sha256)
         .await?;
     // A principal may lose access while a remote object is in flight.
-    let (mut db, current) = authenticate(&app, token).await?;
+    let (mut db, current) = authenticate_read(&app, token).await?;
     authorize(&mut db, &current, &object.channel_id).await?;
     db.commit().await?;
     Ok((

@@ -1,9 +1,6 @@
 //! Network and disk operations run on the Iced Tokio executor.
 mod agents;
-mod auth;
 pub use agents::mcp_endpoint;
-use auth::Credential;
-pub use auth::{Login, PendingLogin, Supabase};
 use reqwest::{Client, Method, RequestBuilder, StatusCode, Url, header, redirect::Policy};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -15,15 +12,13 @@ use uuid::Uuid;
 pub type Result<T> = std::result::Result<T, String>;
 const MAX_FILE: usize = 16 * 1024 * 1024;
 pub const OFFLINE: &str = "Server unreachable. Check the address and connection.";
-pub const AUTH_BUSY: &str = "Authentication service unavailable. Try again shortly.";
-pub const RATE_LIMITED: &str = "Too many attempts. Please wait before trying again.";
 pub const UNAUTHORIZED: &str = "Session unavailable. Please sign in again.";
 
 #[derive(Clone)]
 pub struct Api {
     client: Client,
     base: String,
-    credential: Credential,
+    token: std::sync::Arc<str>,
 }
 
 #[derive(Clone, Deserialize, Default)]
@@ -37,8 +32,6 @@ pub struct Person {
     pub permission: Option<String>,
     #[serde(default)]
     pub grants: Vec<ProjectGrant>,
-    #[serde(default)]
-    pub pending: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -84,7 +77,20 @@ pub struct Link {
 }
 
 #[derive(Clone, Deserialize)]
+pub struct Reaction {
+    pub actor_id: String,
+    pub reaction: String,
+}
+
+#[derive(Clone, Deserialize)]
 pub struct Post {
+    pub id: String,
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
+    #[serde(default)]
+    pub artifact_ids: Vec<String>,
+    #[serde(default)]
+    pub mention_ids: Vec<String>,
     pub reported_subagent: Option<String>,
     pub body: String,
     pub actor_id: String,
@@ -95,6 +101,7 @@ pub struct Post {
 pub struct Experiment {
     pub id: String,
     pub outcome: String,
+    pub source_revision: Option<String>,
     pub summary: String,
     #[serde(default)]
     pub metrics: Vec<Value>,
@@ -102,6 +109,7 @@ pub struct Experiment {
 
 #[derive(Clone, Deserialize)]
 pub struct Handoff {
+    pub summary: Option<String>,
     pub recipient_id: String,
     pub question: String,
     pub next_action: String,
@@ -213,9 +221,6 @@ async fn read_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<
     if !response.status().is_success() {
         let error = serde_json::from_slice::<Value>(&bytes).unwrap_or_default();
         let code = error["error"].as_str().unwrap_or("request_failed");
-        if response.status() == 503 && code == "auth_unavailable" {
-            return Err(AUTH_BUSY.into());
-        }
         if code == "project_busy" {
             return Err("The project is in use. Try deleting again shortly.".into());
         }
@@ -237,12 +242,10 @@ async fn decode<T: DeserializeOwned>(request: RequestBuilder) -> Result<T> {
         .map_err(|_| "Unexpected API response. Check the server version.".into())
 }
 
-fn origin_url(origin: &str, strict: bool) -> Result<Url> {
+fn origin_url(origin: &str) -> Result<Url> {
     let url = Url::parse(origin.trim()).map_err(|_| "Enter an HTTP or HTTPS server origin.")?;
-    let local = url.host_str() == Some("127.0.0.1")
-        || (!strict && matches!(url.host_str(), Some("localhost" | "[::1]")));
-    if (strict && (url.port() == Some(0) || (url.scheme() == "http" && url.port().is_none())))
-        || !url.username().is_empty()
+    let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+    if !url.username().is_empty()
         || url.password().is_some()
         || url.path() != "/"
         || url.query().is_some()
@@ -265,34 +268,29 @@ fn client() -> Result<Client> {
 
 impl Api {
     pub fn new(origin: &str, token: &str) -> Result<Self> {
-        let url = origin_url(origin, false)?;
+        let url = origin_url(origin)?;
         if token.trim().is_empty() {
             return Err("Enter your access token.".into());
         }
         Ok(Self {
             client: client()?,
             base: format!("{}v1", url.as_str()),
-            credential: Credential::Board(token.trim().into()),
+            token: token.trim().into(),
         })
     }
 
-    async fn request(&self, method: Method, path: &str) -> Result<RequestBuilder> {
-        Ok(self
-            .client
+    fn request(&self, method: Method, path: &str) -> RequestBuilder {
+        self.client
             .request(method, format!("{}/{}", self.base, path))
-            .bearer_auth(self.credential.token(&self.client).await?))
-    }
-
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
-        decode(self.request(Method::GET, path).await?).await
+            .bearer_auth(&self.token)
     }
 
     pub async fn detail(&self, channel: &str, id: &str) -> Result<Idea> {
-        let detail_url = format!("ideas/{id}");
-        let files_url = format!("channels/{channel}/artifacts?idea_id={id}");
+        let idea_args = json!({"idea_id": id});
+        let file_args = json!({"idea_id": id, "channel_id": channel});
         let (mut idea, files) = tokio::try_join!(
-            self.get::<Idea>(&detail_url),
-            self.get::<Page<File>>(&files_url)
+            self.operation::<Idea>("get_idea", &idea_args),
+            self.operation::<Page<File>>("list_artifacts", &file_args)
         )?;
         idea.files = files.items;
         idea.more_files = files.next_offset.is_some();
@@ -312,8 +310,7 @@ impl Api {
     }
 
     async fn listings(&self, poll: Option<Poll>) -> Result<Option<Listings>> {
-        // Finish any token rotation before making the HTTP wait cancellable.
-        let request = self.request(Method::GET, "directory").await?;
+        let request = self.request(Method::GET, "directory");
         let response = if let Some(Poll { tag, cancelled }) = poll {
             let request = request
                 .query(&[("wait", 20)])
@@ -326,18 +323,16 @@ impl Api {
         } else {
             request.send().await.map_err(|_| OFFLINE)?
         };
-        match response.status() {
-            StatusCode::NOT_MODIFIED => return Ok(None),
-            StatusCode::NOT_FOUND => {
-                // Older board servers expose just the two individual lists.
-                let (channels, principals) =
-                    tokio::try_join!(self.get("channels"), self.get("principals"))?;
-                return Ok(Some(Listings {
-                    channels,
-                    principals,
-                }));
-            }
-            _ => {}
+        if response.status() == StatusCode::NOT_MODIFIED {
+            return Ok(None);
+        }
+        if response.status().is_success()
+            && !response
+                .headers()
+                .get("x-board-operations")
+                .is_some_and(|v| v == "1")
+        {
+            return Err("This desktop requires a v0.4 board server.".into());
         }
         let etag = response
             .headers()
@@ -375,7 +370,6 @@ impl Api {
         let project = match active {
             Some(active) if active.id == channel && previous == Some(active.cursor) => None,
             Some(active) => {
-                let path = format!("channels/{}", active.id);
                 let detail = async {
                     if selected.is_empty() || active.id != channel {
                         Ok(None)
@@ -388,7 +382,10 @@ impl Api {
                     let mut start = 0;
                     loop {
                         let page: Page<Idea> = self
-                            .get(&format!("{path}/ideas?offset={start}&limit=200"))
+                            .operation(
+                                "list_ideas",
+                                &json!({"channel_id":active.id,"offset":start,"limit":200}),
+                            )
                             .await?;
                         all.extend(page.items);
                         match page.next_offset {
@@ -397,13 +394,13 @@ impl Api {
                         }
                     }
                 };
-                let files_url = format!("{path}/artifacts");
                 let offset = if active.id == channel { offset } else { 0 };
-                let posts_url = format!("{path}/messages?offset={offset}&limit=100");
+                let file_args = json!({"channel_id":active.id});
+                let post_args = json!({"channel_id":active.id,"offset":offset,"limit":100});
                 let ((ideas, more_ideas), files, mut posts, detail) = tokio::try_join!(
                     ideas,
-                    self.get::<Page<File>>(&files_url),
-                    self.get::<Page<Post>>(&posts_url),
+                    self.operation::<Page<File>>("list_artifacts", &file_args),
+                    self.operation::<Page<Post>>("list_messages", &post_args),
                     detail
                 )?;
                 posts.items.reverse();
@@ -427,25 +424,25 @@ impl Api {
         }))
     }
 
-    pub async fn write(&self, method: Method, path: &str, payload: Value) -> Result<Value> {
-        let request = self
-            .request(method.clone(), path)
-            .await?
-            .header("Idempotency-Key", Uuid::new_v4().to_string())
-            .json(&payload);
-        // A response can be lost after commit. Retry commands with the same receipt key.
-        let retry = if (path.starts_with("channels/") && method != Method::DELETE)
-            || path.starts_with("ideas/")
-            || path.starts_with("artifacts/")
-        {
-            request.try_clone()
-        } else {
-            None
-        };
-        match (decode(request).await, retry) {
-            (Err(e), Some(request)) if e == OFFLINE => decode(request).await,
-            (result, _) => result,
+    pub async fn operation<T: DeserializeOwned>(&self, name: &str, payload: &Value) -> Result<T> {
+        decode(
+            self.request(Method::POST, &format!("operations/{name}"))
+                .json(payload),
+        )
+        .await
+    }
+
+    pub async fn command(&self, name: &str, mut payload: Value) -> Result<Value> {
+        payload["idempotency_key"] = json!(Uuid::new_v4().to_string());
+        match self.operation(name, &payload).await {
+            Err(e) if e == OFFLINE => self.operation(name, &payload).await,
+            result => result,
         }
+    }
+
+    pub async fn write(&self, method: Method, path: &str, payload: Value) -> Result<Value> {
+        // Membership and provisioning requests have no retry receipts.
+        decode(self.request(method, path).json(&payload)).await
     }
 
     pub async fn upload(&self, channel: &str, scope: Value) -> Result<Value> {
@@ -469,22 +466,16 @@ impl Api {
                 metadata[key] = scope[key].clone();
             }
         }
-        let reserved = self
-            .write(
-                Method::POST,
-                &format!("channels/{channel}/artifacts"),
-                metadata,
-            )
-            .await?;
+        metadata["channel_id"] = json!(channel);
+        let reserved = self.command("upload_artifact", metadata).await?;
         let id = reserved["id"].as_str().ok_or("Missing upload ID.")?;
         body(
             self.request(Method::PUT, &format!("artifacts/{id}/content"))
-                .await?
                 .body(data),
             1024 * 1024,
         )
         .await?;
-        self.write(Method::POST, &format!("artifacts/{id}/finalize"), json!({}))
+        self.command("finalize_artifact", json!({"artifact_id":id}))
             .await
     }
 
@@ -502,8 +493,7 @@ impl Api {
             return Ok(Value::Null);
         };
         let data = body(
-            self.request(Method::GET, &format!("artifacts/{}/content", file.id))
-                .await?,
+            self.request(Method::GET, &format!("artifacts/{}/content", file.id)),
             MAX_FILE,
         )
         .await?;
@@ -537,6 +527,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn commands_use_operation_keys_and_respect_revocation() {
+        use axum::{Json, Router, routing::post};
+        let router = Router::new().route(
+            "/v1/operations/post_message",
+            post(|Json(args): Json<Value>| async move {
+                assert!(args["idempotency_key"].is_string());
+                assert_eq!(args["channel_id"], "c");
+                StatusCode::UNAUTHORIZED
+            }),
+        );
+        let api = fixture(router).await;
+        let args = json!({"channel_id":"c","body":"test"});
+        assert_eq!(
+            api.command("post_message", args).await.unwrap_err(),
+            UNAUTHORIZED
+        );
+    }
+
+    #[tokio::test]
     async fn conditional_refresh_preserves_the_snapshot_and_rejects_revocation() {
         use axum::{
             Json, Router,
@@ -559,7 +568,11 @@ mod tests {
                 "channels":{"actor":{"id":"a","role":"owner","name":"A"},"items":[]},
                 "principals":{"items":[]}
             });
-            ([(header::ETAG, r#""same""#)], Json(data)).into_response()
+            (
+                [("etag", r#""same""#), ("x-board-operations", "1")],
+                Json(data),
+            )
+                .into_response()
         };
         let api = fixture(Router::new().route("/v1/directory", get(route))).await;
         let snapshot = api
@@ -607,23 +620,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_older_server_can_still_load_the_directory() {
+    async fn unsupported_servers_fail_before_writes() {
         use axum::{Json, Router, routing::get};
-        let router = Router::new()
-            .route(
-                "/v1/channels",
-                get(|| async {
-                    Json(json!({"actor":{"id":"a","role":"owner","name":"A"},"items":[]}))
-                }),
-            )
-            .route(
-                "/v1/principals",
-                get(|| async { Json(json!({"items":[]})) }),
-            );
-        let api = fixture(router).await;
-        let result = api.listings(None).await.unwrap().unwrap();
-        assert_eq!(result.channels.actor.name, "A");
-        assert!(result.channels.etag.is_none());
+        let api =
+            fixture(Router::new().route("/v1/directory", get(|| async { Json(json!({})) }))).await;
+        assert!(matches!(api.listings(None).await, Err(e) if e.contains("v0.4")));
     }
 
     #[test]

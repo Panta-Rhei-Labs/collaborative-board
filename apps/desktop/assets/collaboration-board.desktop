@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Collaboration Board
+Comment=Discuss ideas, track experiments and share project files
+Exec=collaboration-board
+Icon=collaboration-board
+StartupWMClass=collaboration-board
+Terminal=false
+Categories=Office;ProjectManagement;
+Keywords=Board;Collaboration;Projects;Research;Ideas;

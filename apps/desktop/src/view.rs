@@ -7,6 +7,7 @@ use meadow::Meadow;
 mod pickers;
 pub(crate) use pickers::Sources;
 use pickers::{OptionRow, RELATIONS, dropdown};
+mod community;
 mod sidebar;
 mod style;
 mod thread;
@@ -127,6 +128,19 @@ fn clip(s: &str, max: usize) -> String {
     t
 }
 
+fn preview(context: &str) -> (String, bool) {
+    let mut lines = context.trim().lines();
+    let first = lines
+        .by_ref()
+        .take_while(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let summary = clip(&first, 220);
+    let more = lines.next().is_some() || summary != first;
+    (summary, more)
+}
+
 impl Board {
     pub fn theme(&self) -> Theme {
         let (background, ink) = if self.dark {
@@ -161,7 +175,7 @@ impl Board {
             body = body
                 .push(rule::vertical(1).style(style::divider))
                 .push(self.form_view());
-        } else if self.tab != Tab::Agents
+        } else if matches!(self.tab, Tab::Chat | Tab::Ideas | Tab::Graph | Tab::Files)
             && let Some(idea) = &self.project.detail
         {
             body = body
@@ -199,6 +213,41 @@ impl Board {
         screen.into()
     }
 
+    fn project_context<'a>(&self, context: &'a str) -> El<'a> {
+        let (summary, more) = preview(context);
+        let expanded = more && self.context_open;
+        let description: El<'a> = if expanded {
+            scrollable(
+                container(text(context.trim()).size(14).width(Fill))
+                    .padding(10)
+                    .style(style::panel),
+            )
+            .height(150)
+            .into()
+        } else {
+            text(summary)
+                .size(14)
+                .style(style::muted)
+                .width(Fill)
+                .into()
+        };
+        row![
+            description,
+            more.then(|| action(
+                if expanded {
+                    "Show less"
+                } else {
+                    "Full context"
+                },
+                Msg::ToggleContext,
+                Button::Outlined
+            )
+            .padding([5, 9]))
+        ]
+        .spacing(12)
+        .into()
+    }
+
     fn center(&self) -> El<'_> {
         let Some(channel) = &self.project.channel else {
             let mut empty = column![title(if self.loading {
@@ -217,8 +266,9 @@ impl Board {
             }
             return container(empty).center(Fill).style(style::paper).into();
         };
-        let compact =
-            self.form != Form::None || (self.tab != Tab::Agents && self.project.detail.is_some());
+        let compact = self.form != Form::None
+            || (matches!(self.tab, Tab::Chat | Tab::Ideas | Tab::Graph | Tab::Files)
+                && self.project.detail.is_some());
         let tabs = row([
             ("Chat", Tab::Chat, Icon::Chat),
             ("Ideas", Tab::Ideas, Icon::Ideas),
@@ -283,9 +333,7 @@ impl Board {
             ]
             .spacing(8)
             .align_y(Vertical::Center),
-            text(clip(&channel.context, 160))
-                .size(14)
-                .style(style::muted),
+            self.project_context(&channel.context),
             row![
                 tabs,
                 space().width(Fill),
@@ -304,6 +352,7 @@ impl Board {
         .padding(iced::padding::horizontal(19).top(16));
         let body = match self.tab {
             Tab::Chat => self.chat(),
+            Tab::Direct | Tab::Find | Tab::Inbox => self.community_view(),
             Tab::Ideas => self.ideas(),
             Tab::Graph => {
                 let graph: El<'_> = if self.project.ideas.is_empty() {
@@ -408,7 +457,8 @@ impl Board {
             ))
             .size(13)
             .style(style::muted)),
-            text(&post.body).size(15)
+            text(&post.body).size(15),
+            self.post_links(post)
         ]
         .spacing(5)
         .into()
@@ -457,7 +507,9 @@ impl Board {
         .spacing(6)
         .align_y(Vertical::Center);
         container(style::raised(
-            container(composer).padding(7).style(style::panel),
+            container(column![self.reference_picker(reply), composer].spacing(4))
+                .padding(7)
+                .style(style::panel),
         ))
         .padding(14)
         .into()
@@ -686,6 +738,32 @@ impl Board {
                         ),
                         ("Failed", Msg::Field(1, "failed".into()), b == "failed"),
                     ]))
+                    .push(input(2, "Source revision (optional)"))
+                    .push(label("METRICS"));
+                for (i, row) in self.metrics.iter().enumerate() {
+                    let cell = |j: usize, hint: &'static str| {
+                        text_input(hint, &row[j])
+                            .on_input(move |value| Msg::Metric(i, j, value))
+                            .padding(6)
+                            .size(13)
+                            .style(style::input)
+                    };
+                    form = form.push(
+                        row![
+                            cell(0, "Name"),
+                            cell(1, "Value"),
+                            cell(2, "Unit"),
+                            button(icon(Icon::Close))
+                                .on_press(Msg::RemoveMetric(i))
+                                .style(Button::Ghost.style())
+                        ]
+                        .spacing(4)
+                        .align_y(Vertical::Center),
+                    );
+                }
+                if self.metrics.len() < 64 {
+                    form = form.push(tool(Icon::Plus, "Add metric", Msg::AddMetric))
+                }
             }
             Form::Invite => {
                 form = form
@@ -707,6 +785,13 @@ impl Board {
                 if handoff {
                     form = form
                         .push(title("Hand off idea"))
+                        .push(
+                            text_input("Summary (optional)", &self.summary)
+                                .on_input(Msg::Summary)
+                                .size(14)
+                                .padding(9)
+                                .style(style::input),
+                        )
                         .push(input(1, "Open question"))
                         .push(input(2, "Suggested next action"))
                         .push(text("Includes the idea and latest experiment as sources.").size(14));
@@ -775,7 +860,6 @@ impl Board {
             Form::DeleteProject => "Delete permanently",
             Form::Link => "Link and view graph",
             Form::Revoke => "Revoke access",
-            Form::Invite if self.provider.is_some() => "Create member invitation",
             Form::Invite => "Create access token",
             Form::Handoff => "Hand off",
             _ => "Save",
@@ -787,7 +871,11 @@ impl Board {
                 .ideas
                 .iter()
                 .any(|i| i.id == *a && i.id != self.selected),
-            _ => !a.trim().is_empty() && (self.form != Form::Handoff || !c.trim().is_empty()),
+            _ => {
+                !a.trim().is_empty()
+                    && (self.form != Form::Handoff
+                        || (!b.trim().is_empty() && !c.trim().is_empty()))
+            }
         };
         form = form.push(action(
             confirm,
@@ -795,5 +883,18 @@ impl Board {
             Button::Primary,
         ));
         scrollable(form).width(THREAD_WIDTH).height(Fill).into()
+    }
+}
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+    #[test]
+    fn preview_stops_at_blank_lines_without_leaking_the_next_section() {
+        assert_eq!(
+            preview("  First line\r\ncontinued.\r\n  \r\nSecond paragraph."),
+            ("First line continued.".into(), true)
+        );
+        assert_eq!(preview("Standalone."), ("Standalone.".into(), false));
+        assert!(preview(&"é".repeat(221)).1);
     }
 }

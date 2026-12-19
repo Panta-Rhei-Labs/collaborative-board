@@ -3,17 +3,32 @@ mod cleanup;
 mod content;
 mod storage;
 
-use crate::{Actor, App, Db, Error, Result, required};
+use crate::{Actor, Db, Error, Result, required};
 use axum::http::Uri;
 use serde_json::{Value, json};
 use storage::MAX_BYTES;
 use uuid::Uuid;
 
 pub use content::routes;
+pub(crate) use content::verify_upload;
+
+/// Serialize PUT and cleanup of the same key without growing a map of locks.
+/// A collision only delays file transfers. No SQLite transaction waits for a lock.
+#[derive(Default)]
+pub(crate) struct ObjectLocks([tokio::sync::Mutex<()>; 32]);
+
+impl ObjectLocks {
+    async fn acquire(&self, id: &str) -> tokio::sync::MutexGuard<'_, ()> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        id.hash(&mut hash);
+        self.0[hash.finish() as usize % self.0.len()].lock().await
+    }
+}
+
 pub use storage::Storage;
 
 pub async fn run(
-    app: &App,
     db: &mut Db,
     actor: &Actor,
     channel_id: &str,
@@ -26,7 +41,7 @@ pub async fn run(
         "get_artifact" => metadata(db, channel_id, required(args, "artifact_id", 64)?, false).await,
         "finalize_artifact" => {
             let id = required(args, "artifact_id", 64)?;
-            content::finalize(app, db, actor, channel_id, id).await?;
+            content::finalize(db, actor, channel_id, id).await?;
             metadata(db, channel_id, id, false).await
         }
         _ => Err(Error::bad("unknown_operation")),
@@ -96,12 +111,12 @@ async fn reserve(db: &mut Db, actor: &Actor, channel: &str, args: &Value) -> Res
         "INSERT INTO artifacts
          (id, workspace_id, channel_id, actor_id, idea_id, experiment_id,
           filename, media_type, size, sha256, external_uri, external_revision, finalized_at)
-         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
-                CASE WHEN $11::text IS NOT NULL THEN now() END
-         WHERE ($5::text IS NULL OR EXISTS (
-            SELECT 1 FROM ideas WHERE channel_id = $3 AND id = $5
-         )) AND ($6::text IS NULL OR EXISTS (
-            SELECT 1 FROM experiments WHERE channel_id = $3 AND idea_id = $5 AND id = $6
+         SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,
+                CASE WHEN ?11 IS NOT NULL THEN strftime('%Y-%m-%dT%H:%M:%fZ','now') END
+         WHERE (?5 IS NULL OR EXISTS (
+            SELECT 1 FROM ideas WHERE channel_id = ?3 AND id = ?5
+         )) AND (?6 IS NULL OR EXISTS (
+            SELECT 1 FROM experiments WHERE channel_id = ?3 AND idea_id = ?5 AND id = ?6
          ))",
     )
     .bind(&id)
@@ -126,8 +141,8 @@ async fn reserve(db: &mut Db, actor: &Actor, channel: &str, args: &Value) -> Res
 
 async fn metadata(db: &mut Db, channel: &str, id: &str, include_pending: bool) -> Result<Value> {
     sqlx::query_scalar(
-        "SELECT to_jsonb(a) FROM artifact_metadata a
-         WHERE channel_id = $1 AND id = $2 AND ($3 OR finalized_at IS NOT NULL)",
+        "SELECT record FROM artifact_metadata a
+         WHERE channel_id = ?1 AND id = ?2 AND (?3 OR finalized_at IS NOT NULL)",
     )
     .bind(channel)
     .bind(id)
@@ -155,12 +170,12 @@ async fn list(db: &mut Db, channel: &str, args: &Value) -> Result<Value> {
     .filter(|n| (0..=i32::MAX as i64).contains(n))
     .ok_or_else(|| Error::bad("invalid_offset"))?;
     let mut items: Vec<Value> = sqlx::query_scalar(
-        "SELECT to_jsonb(a) FROM artifact_metadata a
-         WHERE channel_id = $1 AND finalized_at IS NOT NULL
-           AND ($2::text IS NULL OR idea_id = $2)
-           AND ($3::text IS NULL OR experiment_id = $3)
-           AND (NOT $4 OR idea_id IS NULL)
-         ORDER BY finalized_at DESC, id LIMIT $5 OFFSET $6",
+        "SELECT record FROM artifact_metadata a
+         WHERE channel_id = ?1 AND finalized_at IS NOT NULL
+           AND (?2 IS NULL OR idea_id = ?2)
+           AND (?3 IS NULL OR experiment_id = ?3)
+           AND (NOT ?4 OR idea_id IS NULL)
+         ORDER BY finalized_at DESC, id LIMIT ?5 OFFSET ?6",
     )
     .bind(channel)
     .bind(idea)

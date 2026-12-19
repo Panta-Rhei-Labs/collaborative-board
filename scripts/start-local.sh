@@ -4,9 +4,9 @@ cd "$(dirname "$0")/.."
 
 usage() {
   echo "Usage: $0 [server|desktop]"
-  echo "  server   Run local Supabase and the Rust API until Ctrl+C"
+  echo "  server   Run the SQLite-backed Rust API until Ctrl+C"
   echo "  desktop  Attach a desktop to a running local server"
-  echo "  No arguments start both and stop the API when the desktop closes"
+  echo "  No arguments attach to the local server or start one for this window"
 }
 
 if (( $# > 1 )); then usage >&2; exit 2; fi

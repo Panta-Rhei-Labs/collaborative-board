@@ -1,27 +1,33 @@
 use super::{Db, Error, Page, Result, Scope, check_idea, optional, required, revision};
 use serde_json::Value;
 
+pub(super) const MESSAGE: &str = "json_object('id',id,'channel_id',channel_id,'idea_id',idea_id,
+    'actor_id',actor_id,'body',body,'reported_subagent',reported_subagent,'created_at',created_at)";
+pub(super) const EXPERIMENT: &str = "json_object('id',id,'channel_id',channel_id,'idea_id',idea_id,
+    'actor_id',actor_id,'outcome',outcome,'summary',summary,'metrics',json(metrics),
+    'source_revision',source_revision,'created_at',created_at)";
+pub(super) const HANDOFF: &str = "json_object('id',id,'channel_id',channel_id,'idea_id',idea_id,
+    'revision',revision,'actor_id',actor_id,'recipient_id',recipient_id,'question',question,
+    'summary',summary,'next_action',next_action,'source_ids',json(source_ids),'created_at',created_at)";
+
 pub(super) async fn messages(db: &mut Db, channel: &str, args: &Value) -> Result<Value> {
     let page = Page::parse(args)?;
     let idea = optional(args, "idea_id", 64)?;
     if let Some(id) = idea {
         check_idea(db, channel, id).await?;
     }
-    let sql = if idea.is_some() {
-        "SELECT to_jsonb(m) FROM messages m WHERE channel_id=$1 AND idea_id=$4
-         ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $3"
-    } else {
-        "SELECT to_jsonb(m) FROM messages m WHERE channel_id=$1 AND idea_id IS NULL
-         ORDER BY created_at DESC,id DESC LIMIT $2 OFFSET $3"
-    };
-    let mut query = sqlx::query_scalar(sql)
-        .bind(channel)
-        .bind(page.limit + 1)
-        .bind(page.offset);
-    if let Some(id) = idea {
-        query = query.bind(id);
-    }
-    Ok(page.finish(query.fetch_all(db).await?))
+    let mut rows = sqlx::query_scalar(&format!(
+        "SELECT {MESSAGE} FROM messages WHERE channel_id=?1 AND idea_id IS ?2
+         ORDER BY created_at DESC,id DESC LIMIT ?3 OFFSET ?4"
+    ))
+    .bind(channel)
+    .bind(idea)
+    .bind(page.limit + 1)
+    .bind(page.offset)
+    .fetch_all(&mut *db)
+    .await?;
+    crate::social::decorate(db, channel, &mut rows).await?;
+    Ok(page.finish(rows))
 }
 
 pub(super) async fn post(db: &mut Db, scope: &Scope<'_>, args: &Value) -> Result<Value> {
@@ -29,17 +35,18 @@ pub(super) async fn post(db: &mut Db, scope: &Scope<'_>, args: &Value) -> Result
     if let Some(id) = idea {
         check_idea(db, scope.channel, id).await?;
     }
-    let record = sqlx::query_scalar(
-        "INSERT INTO messages AS m (channel_id,idea_id,actor_id,body,reported_subagent)
-         VALUES ($1,$2,$3,$4,$5) RETURNING to_jsonb(m)",
-    )
+    let mut record = sqlx::query_scalar(&format!(
+        "INSERT INTO messages (channel_id,idea_id,actor_id,body,reported_subagent)
+         VALUES (?1,?2,?3,?4,?5) RETURNING {MESSAGE}"
+    ))
     .bind(scope.channel)
     .bind(idea)
     .bind(&scope.actor.id)
     .bind(required(args, "body", 16384)?)
     .bind(args["reported_subagent"].as_str())
-    .fetch_one(db)
+    .fetch_one(&mut *db)
     .await?;
+    crate::social::post(db, scope.actor, scope.channel, args, &mut record).await?;
     Ok(record)
 }
 
@@ -70,10 +77,10 @@ pub(super) async fn experiment(db: &mut Db, scope: &Scope<'_>, args: &Value) -> 
     if !matches!(outcome, "completed" | "failed") {
         return Err(Error::bad("invalid_outcome"));
     }
-    let record=sqlx::query_scalar(
-        "INSERT INTO experiments AS e (channel_id,idea_id,actor_id,outcome,summary,metrics,source_revision)
-         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING to_jsonb(e)"
-    ).bind(scope.channel).bind(idea).bind(&scope.actor.id).bind(outcome)
+    let record=sqlx::query_scalar(&format!(
+        "INSERT INTO experiments (channel_id,idea_id,actor_id,outcome,summary,metrics,source_revision)
+         VALUES (?1,?2,?3,?4,?5,?6,?7) RETURNING {EXPERIMENT}"
+    )).bind(scope.channel).bind(idea).bind(&scope.actor.id).bind(outcome)
         .bind(required(args,"summary",8192)?).bind(Value::Array(metrics(args)?))
         .bind(optional(args,"source_revision",256)?)
         .fetch_one(db).await?;
@@ -97,44 +104,24 @@ fn sources(args: &Value) -> Result<Vec<&str>> {
 
 // Access is channel-scoped. Check all references before moving ownership.
 async fn validate_sources(db: &mut Db, channel: &str, source_ids: &[&str]) -> Result<()> {
-    let missing: Vec<String> = sqlx::query_scalar(
-        "SELECT s.id FROM unnest($2::text[]) AS s(id)
-         WHERE s.id<>$1
-         AND NOT EXISTS (SELECT 1 FROM ideas WHERE channel_id=$1 AND id=s.id)
-         AND NOT EXISTS (SELECT 1 FROM experiments WHERE channel_id=$1 AND id=s.id)
-         AND NOT EXISTS (SELECT 1 FROM messages WHERE channel_id=$1 AND id=s.id)
-         AND NOT EXISTS (SELECT 1 FROM handoffs WHERE channel_id=$1 AND id=s.id)
-         AND NOT EXISTS (SELECT 1 FROM idea_links WHERE channel_id=$1 AND id=s.id)",
+    let missing: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM json_each(?2) s
+         WHERE s.value<>?1
+         AND NOT EXISTS (SELECT 1 FROM ideas WHERE channel_id=?1 AND id=s.value)
+         AND NOT EXISTS (SELECT 1 FROM experiments WHERE channel_id=?1 AND id=s.value)
+         AND NOT EXISTS (SELECT 1 FROM messages WHERE channel_id=?1 AND id=s.value)
+         AND NOT EXISTS (SELECT 1 FROM handoffs WHERE channel_id=?1 AND id=s.value)
+         AND NOT EXISTS (SELECT 1 FROM idea_links WHERE channel_id=?1 AND id=s.value)
+         AND NOT EXISTS (SELECT 1 FROM artifacts WHERE channel_id=?1 AND id=s.value AND finalized_at IS NOT NULL))",
     )
     .bind(channel)
-    .bind(source_ids)
-    .fetch_all(&mut *db)
+    .bind(sqlx::types::Json(source_ids))
+    .fetch_one(db)
     .await?;
-    if missing.is_empty() {
-        return Ok(());
+    if missing {
+        return Err(Error::not_found());
     }
-    let storage_ready: bool = sqlx::query_scalar("SELECT to_regclass('artifacts') IS NOT NULL")
-        .fetch_one(&mut *db)
-        .await?;
-    if storage_ready {
-        let valid: bool = sqlx::query_scalar(
-            "SELECT NOT EXISTS (
-                 SELECT 1 FROM unnest($2::text[]) AS s(id)
-                 WHERE NOT EXISTS (
-                     SELECT 1 FROM artifacts
-                     WHERE channel_id=$1 AND id=s.id AND finalized_at IS NOT NULL
-                 )
-             )",
-        )
-        .bind(channel)
-        .bind(&missing)
-        .fetch_one(db)
-        .await?;
-        if valid {
-            return Ok(());
-        }
-    }
-    Err(Error::not_found())
+    Ok(())
 }
 
 pub(super) async fn handoff(db: &mut Db, scope: &Scope<'_>, args: &Value) -> Result<Value> {
@@ -145,51 +132,39 @@ pub(super) async fn handoff(db: &mut Db, scope: &Scope<'_>, args: &Value) -> Res
     let next_action = required(args, "next_action", 2048)?;
     let source_ids = sources(args)?;
     check_idea(db, scope.channel, idea).await?;
-    // Revocation locks the sponsor before its agents. A sponsored agent
-    // already holds its own row, so it must not wait on the reverse order.
-    let role: String = sqlx::query_scalar(
-        "SELECT role FROM principals WHERE id=$1 AND workspace_id=$2 AND NOT revoked
-         AND (channel_id IS NULL OR channel_id=$3) FOR SHARE NOWAIT",
-    )
-    .bind(recipient)
-    .bind(&scope.actor.workspace_id)
-    .bind(scope.channel)
-    .fetch_optional(&mut *db)
-    .await
-    .map_err(|err| match &err {
-        sqlx::Error::Database(db) if db.code().as_deref() == Some("55P03") => {
-            Error::conflict("recipient_busy")
-        }
-        _ => err.into(),
-    })?
-    .ok_or_else(Error::not_found)?;
-    if role == "agent" {
-        sqlx::query("SELECT 1 FROM agent_grants WHERE agent_id=$1 AND channel_id=$2")
-            .bind(recipient)
-            .bind(scope.channel)
-            .fetch_one(&mut *db)
-            .await?;
-    }
+    sqlx::query("SELECT 1 FROM project_recipients WHERE id=?1 AND channel_id=?2")
+        .bind(recipient)
+        .bind(scope.channel)
+        .fetch_one(&mut *db)
+        .await?;
     validate_sources(db, scope.channel, &source_ids).await?;
-    let record = sqlx::query_scalar(
-        "WITH transfer AS (
-             UPDATE ideas SET owner_id=$3, revision=revision+1, updated_at=clock_timestamp()
-             WHERE channel_id=$1 AND id=$2 AND revision=$4 RETURNING revision
-         ) INSERT INTO handoffs AS h
-           (channel_id,idea_id,recipient_id,revision,actor_id,question,next_action,source_ids)
-           SELECT $1,$2,$3,revision,$5,$6,$7,$8 FROM transfer RETURNING to_jsonb(h)",
+    let revision: i64 = sqlx::query_scalar(
+        "UPDATE ideas SET owner_id=?3, revision=revision+1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+         WHERE channel_id=?1 AND id=?2 AND revision=?4 RETURNING revision",
     )
     .bind(scope.channel)
     .bind(idea)
     .bind(recipient)
     .bind(expected)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or_else(|| Error::conflict("stale_revision"))?;
+    let record = sqlx::query_scalar(&format!(
+        "INSERT INTO handoffs
+           (channel_id,idea_id,recipient_id,revision,actor_id,question,next_action,source_ids,summary)
+           VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) RETURNING {HANDOFF}"
+    ))
+    .bind(scope.channel)
+    .bind(idea)
+    .bind(recipient)
+    .bind(revision)
     .bind(&scope.actor.id)
     .bind(question)
     .bind(next_action)
-    .bind(source_ids)
-    .fetch_optional(db)
-    .await?
-    .ok_or_else(|| Error::conflict("stale_revision"))?;
+    .bind(sqlx::types::Json(source_ids))
+    .bind(optional(args, "summary", 8192)?)
+    .fetch_one(db)
+    .await?;
     Ok(record)
 }
 
