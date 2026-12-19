@@ -17,9 +17,13 @@ sha2.workspace = true
 hex.workspace = true
 uuid.workspace = true
 tokio = { version = "1", features = ["fs", "io-util", "sync", "macros"] }
+png = "0.17"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "canvas", "tokio", "x11", "wayland", "fira-sans"] }
 
 [dev-dependencies]
 axum.workspace = true
 tokio.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }

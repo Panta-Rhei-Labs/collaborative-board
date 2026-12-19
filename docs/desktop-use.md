@@ -16,6 +16,13 @@ Choose the archive matching your operating system and CPU from [GitHub Releases]
 
 Desktop packages contain the client only. Use a v0.4 server and your board token. The [local launcher](self-host.md#local-launcher) handles both for personal use.
 
+For a Linux app menu entry, put `collaboration-board` on your desktop session’s `PATH`. From the extracted package directory, install the launcher and icon.
+
+```sh
+install -Dm644 collaboration-board.png ~/.local/share/icons/hicolor/256x256/apps/collaboration-board.png
+install -Dm644 collaboration-board.desktop ~/.local/share/applications/collaboration-board.desktop
+```
+
 ## Build from source
 
 Run the Iced client against a provisioned Collaboration Board server. For a personal board the launcher builds both applications.

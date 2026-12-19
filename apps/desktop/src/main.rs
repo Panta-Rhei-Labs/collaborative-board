@@ -21,6 +21,12 @@ fn main() -> iced::Result {
         .window(iced::window::Settings {
             size: iced::Size::new(1300., 820.),
             min_size: Some(iced::Size::new(1020., 600.)),
+            icon: icons::window_icon(),
+            #[cfg(target_os = "linux")]
+            platform_specific: iced::window::settings::PlatformSpecific {
+                application_id: "collaboration-board".into(),
+                ..Default::default()
+            },
             ..Default::default()
         })
         .theme(Board::theme)
