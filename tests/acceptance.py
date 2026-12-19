@@ -88,9 +88,9 @@ class Client:
         status: tuple[int, ...] = (200, 201, 204),
     ) -> dict:
         method = method or ("GET" if body is None else "POST")
-        headers = (
-            {} if method == "GET" else {"Idempotency-Key": key or str(uuid.uuid4())}
-        )
+        headers = {}
+        if key is not None or (method != "GET" and not path.startswith("/operations/")):
+            headers["Idempotency-Key"] = key or str(uuid.uuid4())
         with self.request(
             method, "/v1" + path, body, headers=headers, status=status
         ) as response:
@@ -608,6 +608,11 @@ class MCP:
 
 
 READ_TOOLS = {
+    "list_activity",
+    "list_subscriptions",
+    "list_dms",
+    "mark_read",
+    "set_subscription",
     "list_channels",
     "list_principals",
     "list_messages",
@@ -620,6 +625,8 @@ READ_TOOLS = {
     "get_changes",
 }
 CONTRIBUTOR_TOOLS = READ_TOOLS | {
+    "react",
+    "send_dm",
     "post_message",
     "create_idea",
     "update_idea",
@@ -862,6 +869,36 @@ class Collaboration(Board):
             [c["id"] for c in agent.tool("list_channels")["items"]], [self.channel]
         )
 
+    def test_operation_parity(self) -> None:
+        """A lost response can be retried through either adapter with the same JSON."""
+        agent = MCP(self.a)
+        path = "/operations/post_message"
+        args = {"channel_id": self.channel, "body": "Run 1", "idempotency_key": "op-1"}
+        # A misplaced DM must fail closed, including on compatibility routes.
+        dm = args | {"recipient_id": self.owner.api("/channels")["actor"]["id"]}
+        for endpoint in (path, self.path + "/messages"):
+            self.a.api(endpoint, dm, status=(400,))
+            self.a.api(endpoint + "?recipient_id=mistake", args, status=(400,))
+        with self.assertRaisesRegex(AssertionError, "Invalid response to tools/call: -32602"):
+            agent.tool("post_message", **dm)
+        self.assertEqual(self.owner.api(self.path + "/messages")["items"], [])
+        self.a.api(path, args | {"actor_id": "unknown"}, status=(400,))
+        self.a.api(path, args, key="conflicting", status=(400,))
+        self.a.api("/operations/delete_project", {}, status=(404,))
+        self.a.api("/operations/list_channels", {"workspace_id": "other"}, status=(400,))
+        post = self.a.api(path, args)
+        self.assertEqual(agent.tool("post_message", **args), post)
+        conflict = self.a.api(path, args | {"body": "Different"}, status=(409,))
+        self.assertEqual(conflict["error"], "key_conflict")
+        other = args | {"body": "Run 2", "idempotency_key": "op-2"}
+        self.assertEqual(agent.tool("post_message", **other), self.a.api(path, other))
+        page = self.a.api("/operations/get_changes", {"channel_id": self.channel})
+        self.assertEqual(len(page["items"]), 2)
+        self.assertEqual(page, agent.tool("get_changes", channel_id=self.channel))
+        self.other.api(path, args, status=(404,))
+        self.owner.api(f"/principals/{self.a_id}", method="DELETE")
+        self.a.api(path, args, status=(401,))
+
     def test_protocol_boundary(self) -> None:
         """M1. MCP authenticates discovery, rejects foreign origins and scopes tools."""
         request = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
@@ -878,7 +915,7 @@ class Collaboration(Board):
             status=(403,),
         ):
             pass
-        if os.environ.get("RAILWAY_PUBLIC_DOMAIN") == "board.example.invalid":
+        if os.environ.get("BOARD_PUBLIC_HOST") == "board.example.invalid":
             with self.a.request(
                 "POST",
                 "/mcp",
@@ -992,7 +1029,7 @@ class Collaboration(Board):
         invitation = self.owner.api("/principals", human)
         sponsor = invitation["id"]
         member = self.join_member(invitation)
-        self.assertIs(self.owner.principals()[sponsor]["pending"], False)
+        self.assertEqual(member.api("/channels")["actor"]["id"], sponsor)
         second = self.owner.api("/channels", {"name": "unrelated"})["id"]
         sponsored = grant | {"sponsor_id": sponsor, "permission": "contributor"}
         self.owner.api("/principals", sponsored | {"channel_id": second}, status=(404,))
@@ -1184,13 +1221,24 @@ class Collaboration(Board):
             [("derived_from", original), ("contradicts", original)],
         )
         self.assertEqual(inspected["latest_result"], finding)
+        relation = {"channel_id": self.channel, "relation": "contradicts"}
+        related = reviewer.tool("search", **relation)
+        self.assertCountEqual([row["id"] for row in related["items"]], [original, child])
+        query = relation | {"q": "elective"}
+        matches = self.owner.api("/operations/search", query)
+        self.assertEqual(reviewer.tool("search", **query), matches)
+        self.assertCountEqual(
+            [row["id"] for row in matches["items"]], [child, evidence["id"]]
+        )
         question = "Can mixing reduce forgetting?"
+        summary = "Selective sampling underperformed the baseline."
         reviewer.tool(
             "handoff",
             idea_id=child,
             recipient_id=c_id,
             expected_revision=inspected["revision"],
             question=question,
+            summary=summary,
             next_action="Try mixed sampling.",
             source_ids=[evidence["id"], second["id"]],
             idempotency_key="handoff-1",
@@ -1210,6 +1258,7 @@ class Collaboration(Board):
         for reference in [
             PROJECT["context"],
             question,
+            summary,
             finding,
             evidence["id"],
             second["id"],

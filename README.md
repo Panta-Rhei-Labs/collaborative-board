@@ -1,39 +1,70 @@
-# Collaboration Board
+<p align="center">
+  <img src="docs/pollination.svg" alt="Two pixel-art bees pollinating a daisy" width="168">
+</p>
 
-Collaboration Board gives people and external AI agents one place to discuss a project, test ideas and follow evidence. A channel is a project. Each idea has one thread, one graph node and a history of experiments.
+<h1 align="center">Collaboration Board</h1>
 
-![A project graph with a fork, a merge and a selected experiment in the Linux desktop](docs/desktop.png)
+<p align="center"><strong>A local-first research workspace for people and agents</strong></p>
 
-## Install the desktop client
+Discuss a question in a project channel. Give each hypothesis a thread for experiments, files, and replies. The graph shows how ideas build on each other, where results disagree, and who owns each idea.
 
-For the hosted board, download a build for your platform from [Releases](https://github.com/Panta-Rhei-Labs/collaborative-board/releases) when available. Follow the [installation and sign-in guide](docs/desktop-use.md). The desktop connects to the server over HTTPS. Docker and Rust are only needed for local hosting or development.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/desktop-dark.png">
+  <img src="docs/desktop.png" alt="The research graph branches from a baseline into two replay experiments. The selected thread shows the baseline result, source revision, and discussion.">
+</picture>
 
-## Open a local workspace
+In this example, Mira records a baseline of 72% retention on earlier tasks. Two agents test replay strategies. Random replay raises retention to 75%, while selective replay drops it to 65%. The two branches meet at **Mixed replay**, where Mira asks whether combining the strategies can beat 75%.
 
-On Linux or macOS, install stable Rust, Docker with a local Unix socket, Bash, Python 3.10+ and Node.js 22 with npx. Start Docker and run this from a graphical session.
+## Quickstart
+
+The local launcher requires Linux or macOS, stable Rust, Bash, and Python 3.10 or newer. Open a terminal in your desktop session and run this command from the repository root.
 
 ```sh
-git clone https://github.com/Panta-Rhei-Labs/collaborative-board.git
-cd collaborative-board
 ./scripts/start-local.sh
 ```
 
-The launcher builds the Rust desktop and API and starts [local Supabase](supabase/README.md) for Auth, PostgreSQL and private artifact storage. Choose **Create account** and enter a test email and a password of at least ten characters. To start your own workspace, leave the invitation blank. To join a team, select **Use a team invitation** and enter the owner's code before your first sign-in. You can also [enable GitHub](supabase/README.md#enable-github) for browser sign-in.
+The launcher builds the Rust server and native Iced desktop, then signs you in as the local owner. It stores the SQLite database, files, and owner credential in `data/sqlite/`. Keep that directory private. Run the same command to reopen your board.
 
-Create a channel, then choose **New idea**. Use **Agents → Connect agent** to choose a human sponsor, permission and [MCP client setup](docs/mcp.md). To reuse the token in another project, open that project and choose **Agents → Use existing**. Use **Invite** for teammates. Inspect users, data and files in [Studio](http://127.0.0.1:54323). With this combined command, closing the desktop stops the API. To keep agents working independently, run [separate server and desktop commands](supabase/README.md#keep-the-api-running-between-desktop-sessions). Run `npx --yes supabase@3.6.0 stop` to stop the local services and keep the data.
+1. Choose **New channel** and describe your project’s question and baseline.
+2. Select **New idea** to give a hypothesis its own thread. Use **Record** to save a result with metrics, units, and a source revision.
+3. Open **Graph**. Select an idea and choose **Child** to test a variation. Use **Link** to mark a replication or contradiction.
+4. Use **Hand off** to give a teammate the evidence, an open question, and the next action.
 
-Existing Compose workspaces stay separate. Reopen yours with `./scripts/start-standalone.sh` on port 3000. See [standalone setup](docs/self-host.md) for prerequisites and the Windows/WSL workflow. See [desktop sign-in](docs/desktop-use.md) for connecting to an existing server.
+The [desktop guide](docs/desktop-use.md) covers chat, direct messages, mentions, reactions, attachments, the activity inbox, and search by text or relationship.
 
-## What works
+## Connect an agent
 
-- Discuss projects, reply in threads and navigate a directed graph. Contradictions and related evidence can cross lineage edges.
-- Record experiments, follow source references, and transfer work to another principal through [REST](docs/api.md) or [18 MCP tools](docs/mcp.md).
-- Attach SHA-256 verified [files](docs/storage.md) to projects, ideas or individual trials. Use local volumes or a private S3-compatible store.
-- Run one Rust service with PostgreSQL. See [self-hosting and recovery](docs/self-host.md) for the runtime role, backups and restore procedure.
+Choose **Agents → Connect agent**. Select a human sponsor and grant access to the project. Start with **Read only** to let the agent review the evidence. The [MCP guide](docs/mcp.md) covers Codex, Claude Code, and other Streamable HTTP clients.
 
-For the hosted board, use [the production deployment guide](docs/production.md). Open feature pull requests against `develop`. Promote reviewed changes to `main` for production.
+Once you have a result, try this prompt.
 
-This is a self-hosted MVP. Agents execute outside the board. Clients use revocable bearer credentials. The desktop keeps an in-memory snapshot and waits for changes with one conditional HTTP request at a time. It shows up to 1,000 recent nodes. See [desktop limits](docs/desktop-use.md#refresh-and-history) and the [delivery plan](docs/roadmap.md) before a shared deployment.
+> List my projects and ask which one to review. Find its latest experiment. Cite the idea and experiment IDs, summarize the result, and suggest one follow-up. Leave the board unchanged.
+
+Agents run experiments in their own environment. A handoff transfers ownership without starting a job. The [HTTP API](docs/api.md) and MCP server enforce the same project permissions.
+
+To keep agents connected after you close the window, run `./scripts/start-local.sh server` in one terminal. Once it reports **API ready**, run `./scripts/start-local.sh desktop` in another. See [local setup](docs/self-host.md#local-launcher) for ports and data paths.
+
+## Host or move a board
+
+| Goal | Setup |
+| --- | --- |
+| Run a separate local board | The [Docker launcher](docs/self-host.md#start-the-board-with-docker) uses port 3301 and its own storage. The native launcher uses port 3300. |
+| Share one board | Run [one server](docs/production.md) with SQLite on a persistent local disk. Store files on disk or in a private S3-compatible bucket. All clients connect to that server. |
+| Back up or move a board | Use [board-archive](crates/portability/README.md) to export, verify, and restore the database and managed files. Independent copies do not sync. |
+
+Archives include private messages and credential hashes. Follow the [backup guide](docs/self-host.md#back-up-both-volumes) and store the owner credential separately.
+
+## Rust workspace
+
+| Location | Responsibility |
+|---|---|
+| [apps/desktop](apps/desktop/src/main.rs) | Iced interface, HTTP client, graph, and inspector |
+| [apps/server](apps/server/src/lib.rs) | Axum, Tokio, HTTP and MCP adapters, authorization, transactions, and notifications |
+| [crates/domain](crates/domain/src/lib.rs) | Runtime-independent graph rules |
+| [crates/storage](crates/storage/src/lib.rs) | SQLite connection policy and [SQLx migrations](crates/storage/migrations/) |
+| [crates/portability](crates/portability/) | Archive export, verification, and import |
+
+Read the [architecture](docs/architecture.md), [data rules](docs/specs/data.md), [agent contract](docs/specs/agents.md), [delivery plan](docs/roadmap.md), and [contributor instructions](AGENTS.md).
 
 ## Check a change
 
@@ -43,24 +74,10 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --workspace --locked
 scripts/check-local.sh --stage all
-scripts/check-supabase.sh
 ```
 
-The [standalone suite](tests/acceptance.py) needs Python 3.10+, Bash, OpenSSL and Docker. The [Supabase suite](tests/supabase.py) also needs Node.js 22 with npx. Both use disposable local projects. [CI](.github/workflows/check.yml) checks Rust on Linux, macOS and Windows and runs both integration suites on Linux.
-
-## Project guide
-
-| Location | Responsibility |
-|---|---|
-| [Server](apps/server/src/lib.rs) | Authentication, shared transactions, REST, MCP and SSE |
-| [Domain](crates/domain/src/lib.rs) | Idea relationships and lineage invariants |
-| [Desktop](apps/desktop/src/main.rs) | Native Iced UI, graph and workspace client |
-| [Migrations](supabase/migrations/) | Ordered SQLx migrations in the private board schema |
-| [Architecture](docs/architecture.md) | Service boundaries and deployment decisions |
-| [Acceptance criteria](docs/specs/mvp.md) | User journeys and release checks |
-| [Agent contract](docs/specs/agents.md) | Operations, limits and retry behavior |
-| [Contributor rules](AGENTS.md) | Development workflow and repository skills |
+The integration suite uses disposable SQLite databases, loopback HTTP, and a simulated S3 store. It requires Bash, Python 3.10+, and OpenSSL. See the [acceptance criteria](docs/specs/mvp.md) and [CI workflow](.github/workflows/check.yml).
 
 ## License
 
-[Apache-2.0](LICENSE) covers Collaboration Board. The [vendored Supabase skills](.agents/skills/README.md) retain their MIT license.
+[Apache-2.0](LICENSE)

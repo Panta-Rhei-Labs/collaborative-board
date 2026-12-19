@@ -240,7 +240,6 @@ impl Board {
                 .iter()
                 .filter(|p| {
                     matches!(p.role.as_str(), "owner" | "member")
-                        && !p.pending
                         && p.channel_id.as_ref().is_none_or(|c| c == &self.channel)
                 })
                 .map(|p| OptionRow::new(&p.id, &p.name))

@@ -2,7 +2,7 @@
 use super::{Api, Result, Value, body, decode, json, origin_url};
 
 pub fn mcp_endpoint(origin: &str) -> Result<String> {
-    Ok(format!("{}mcp", origin_url(origin, false)?))
+    Ok(format!("{}mcp", origin_url(origin)?))
 }
 
 impl Api {
@@ -15,7 +15,7 @@ impl Api {
 
     pub async fn activity(&self, channel: &str, agent: &str) -> Result<Vec<Value>> {
         // Sample the channel head on open. The next page can include later commits.
-        let directory: super::Directory = self.get("channels").await?;
+        let directory: super::Directory = self.operation("list_channels", &json!({})).await?;
         let cursor = directory
             .items
             .iter()
@@ -24,7 +24,7 @@ impl Api {
             .cursor;
         let after = cursor.saturating_sub(50).max(0);
         let page: super::Page<Value> = self
-            .get(&format!("channels/{channel}/changes?after={after}"))
+            .operation("get_changes", &json!({"channel_id":channel,"after":after}))
             .await?;
         Ok(recent_writes(page.items, cursor, agent))
     }

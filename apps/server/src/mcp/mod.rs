@@ -24,7 +24,8 @@ use rmcp::{
 use serde_json::{Value, json};
 
 use crate::{App, Error};
-use catalog::{CATALOG, find};
+use catalog::CATALOG;
+pub(crate) use catalog::find;
 
 pub fn routes(app: App) -> Router {
     let mut config = StreamableHttpServerConfig::default()
@@ -32,7 +33,7 @@ pub fn routes(app: App) -> Router {
         .with_json_response(true)
         .with_max_request_body_bytes(1024 * 1024)
         .enforce_origin_validation();
-    if let Ok(host) = std::env::var("RAILWAY_PUBLIC_DOMAIN") {
+    if let Ok(host) = std::env::var("BOARD_PUBLIC_HOST") {
         config.allowed_hosts.push(host);
     }
     let board = Board(app.clone());
@@ -58,19 +59,15 @@ impl Credential {
             .ok_or_else(|| ErrorData::internal_error("Missing authentication context", None))
     }
 
-    // Best effort after success. Avoid upgrading the request's shared row lock,
-    // or making a committed tool call appear to fail if presence cannot be saved.
+    // Presence is advisory and must not turn a committed operation into a failure.
     async fn record_usage(&self, app: &App) {
         if self.actor.role != "agent" {
             return;
         }
         let _ = sqlx::query(
-            "UPDATE principals SET last_seen_at=statement_timestamp()
-             WHERE id IN (
-                SELECT id FROM principals WHERE id=$1 AND NOT revoked
-                  AND (last_seen_at IS NULL OR last_seen_at < statement_timestamp() - interval '60 seconds')
-                FOR NO KEY UPDATE SKIP LOCKED
-             )",
+            "UPDATE principals SET last_seen_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
+             WHERE id=?1 AND NOT revoked
+               AND (last_seen_at IS NULL OR unixepoch(last_seen_at) <= unixepoch() - 60)",
         )
         .bind(&self.actor.id)
         .execute(&app.pool)
@@ -86,7 +83,7 @@ async fn authenticate(
     let token = crate::bearer(request.headers())?.to_owned();
     // Authenticate discovery and initialization too. Release this connection
     // before dispatch so a tool can run even with a one-connection pool.
-    let (tx, actor) = crate::authenticate(&app, &token).await?;
+    let (tx, actor) = crate::authenticate_read(&app, &token).await?;
     tx.commit().await?;
     request.headers_mut().remove(AUTHORIZATION);
     request.extensions_mut().insert(Credential { token, actor });

@@ -1,89 +1,92 @@
 # Run Collaboration Board on one machine
 
-Use Docker with Compose v2 or newer, a POSIX shell, OpenSSL and curl. On Windows, run these commands in WSL with Docker Desktop integration. The first build downloads public images and Rust crates. The running stack needs no cloud account.
+The server owns a SQLite database and an object directory. Local agents and the desktop use the same HTTP API. Keep the live database on a persistent local filesystem with file locking. Use an archive when you want a copy on another machine.
 
 ## Local launcher
 
-For Supabase Auth and Storage, follow the [local Supabase guide](../supabase/README.md). The instructions below cover the standalone Compose installation. Install Bash, jq and stable Rust in addition to the server prerequisites.
-
-Use [the standalone launcher](../scripts/start-standalone.sh) for a single local workspace. It creates an owner named Owner and keeps the login in `data/local-owner.json`. This file grants owner access. Anyone who can run the launcher under your account can reopen the workspace after sign-out.
-
-If provisioning stops partway through, inspect `data/provisioning/result.json` privately before trying again. A successful response contains a token and principal ID. Preserve the response as `data/local-owner.json` and remove the empty provisioning directory. A lost response can leave an owner without a recoverable token. Verify the database before provisioning again.
-
-Use the manual steps below for multiple workspaces or a separately managed client.
-
-## Start the board
-
-From the checkout root, generate credentials **once**. Keep the resulting `.env` private. The script refuses to overwrite an existing file. If you supply your own values, use three different random 32-byte values encoded as hex in `BOARD_DB_PASSWORD`, `BOARD_APP_PASSWORD` and `BOARD_ADMIN_TOKEN`.
+On Linux or macOS, install stable Rust, Bash and Python 3.10 or newer. Open a graphical session and run the following from the repository root.
 
 ```sh
-sh scripts/init-env.sh
-docker compose up --build -d
-docker compose ps -a
-curl --fail --retry 5 --retry-connrefused http://127.0.0.1:3000/healthz
+./scripts/start-local.sh
 ```
 
-Expect the `migrate` and `grants` jobs to exit with code zero. The `db` and `server` services stay running. The health response is `ok`. Set `BOARD_PORT` in `.env` to change the local port.
+The first build downloads Rust crates. The launcher binds the API to `127.0.0.1:3300`, creates a local owner on first use and signs in the desktop. If the same board is already running through the launcher, the desktop attaches to it after checking the lock and port. Closing the window stops only a server started by that window. To keep agents connected across desktop sessions, run these commands in separate terminals.
 
-Only the API port is published, on loopback. The server runs as user 10001 with a read-only root filesystem and stores files in the `objects` volume. The `database` volume holds PostgreSQL 17. The runtime role cannot create schema objects or read migration history. Docker operators can inspect service environment variables. Use this configuration on a trusted host.
+```sh
+./scripts/start-local.sh server
+# Once the first terminal reports "API ready"
+./scripts/start-local.sh desktop
+```
+
+Stop the server with Ctrl+C. Set `BOARD_DATA_DIR` and `BOARD_PORT` identically in both terminals to select another board and port. Relative paths start at the repository root. The launcher uses user-only permissions and ignores inherited cloud settings.
+
+| Default path | Purpose |
+|---|---|
+| `data/sqlite/board.sqlite3` | SQLite state, including memberships, private messages and file metadata |
+| `data/sqlite/objects/` | Managed files |
+| `data/sqlite/local-owner.json` | Owner credential. Anyone with access can sign in, even after desktop sign-out. |
+| `data/sqlite/local-api.ready` | Launcher lock for attaching another desktop |
+
+If provisioning is interrupted, inspect `local-owner.pending` privately. A complete successful response has `id`, `principal_id` and `token` fields. Preserve the response as `local-owner.json` with mode 0600. An empty response can follow a committed workspace creation. Check the database before retrying. Keep owner credentials in a separate secure backup.
+
+## Start the board with Docker
+
+The Docker launcher uses a separate SQLite volume and owner. Install Docker Compose v2 with a local socket, Rust, Bash, OpenSSL, curl and jq. Use WSL with a graphical session on Windows.
+
+```sh
+./scripts/start-standalone.sh
+```
+
+The desktop connects to `127.0.0.1:3301` by default. The API stays running after the desktop closes. The launcher stores the provisioning secret in `.env.sqlite` and the owner credential in `data/docker-sqlite/local-owner.json`. Do not distribute either file. If creation stops mid-request, inspect `data/docker-sqlite/provisioning/result.json` before retrying.
+
+For Docker without the desktop, use the following from the repository root.
+
+```sh
+test -f .env.sqlite || sh scripts/init-env.sh
+docker compose --env-file .env.sqlite up --build -d
+curl --fail --retry 10 --retry-connrefused http://127.0.0.1:3301/healthz
+```
+
+Use `docker compose --env-file .env.sqlite stop` and `docker compose --env-file .env.sqlite start` to pause and resume. Keep the Compose project name `collaboration-board-sqlite` and its named volume.
 
 ## Create the first workspace
 
-The administration token can create workspaces. Keep it out of clients. The following command uses the token from the generated `.env` and saves the owner's separate bearer credential in a private temporary directory. Use the configured port if you changed it.
+Skip this step if either launcher already created the owner. For manual setup on Docker the provisioning secret authorizes workspace creation. Send only the resulting owner credential to the desktop. Each agent should receive its own [scoped connection](mcp.md).
 
 ```sh
 credentials=$(mktemp -d)
-awk -F= '/^BOARD_ADMIN_TOKEN=/ {print "Authorization: Bearer " $2}' .env |
-  curl --fail --header @- --json '{"name":"Lab","owner":"Researcher"}' \
-    http://127.0.0.1:3000/v1/workspaces --output "$credentials/owner.json"
-printf 'Owner credential file: %s\n' "$credentials/owner.json"
+awk -F= '/^BOARD_ADMIN_TOKEN=/ {print "Authorization: Bearer " $2}' .env.sqlite |
+  curl -q --fail --noproxy '*' --header @- --json '{"name":"Lab","owner":"Researcher"}' \
+    http://127.0.0.1:3301/v1/workspaces --output "$credentials/owner.json"
+printf 'Save this file securely: %s\n' "$credentials/owner.json"
 ```
-
-Save the `token` field in a password manager and use it to sign in to the desktop. Issue separate credentials to other people and agents. Protect the temporary file until you remove it.
-
-Use `docker compose stop` to pause the stack. Run `docker compose up -d` to resume. Back up before upgrading and rebuild with `docker compose up --build -d`. Removing volumes discards your data.
 
 ## Back up both volumes
 
-Use a private directory outside the checkout. Quiesce the server first so database records and objects describe the same point in time. The example assumes only this service writes to the board. These commands run in a subshell that restarts the server on exit.
+A complete backup covers the database and managed files, even when they share one volume. The archive contains private conversations, permissions and token hashes. Stop the API to prevent concurrent deletion of files, use a private destination on encrypted storage and retain the matching binary revision. Back up externally referenced files independently.
+
+For the default local launcher, use the [archive CLI](../crates/portability/README.md).
 
 ```sh
-backup=$(mktemp -d "$HOME/board-backup.XXXXXXXX")
-(
-  set -eu
-  umask 077
-  docker compose stop server
-  trap 'docker compose start server' EXIT
-  docker compose exec -T db pg_dump -U postgres -d board -n board -Fc > "$backup/board.dump"
-  docker compose run --rm -T --no-deps --entrypoint tar server \
-    -C /var/lib/board -cf - . > "$backup/objects.tar"
-  git rev-parse HEAD > "$backup/revision"
-  (cd "$backup" && openssl dgst -sha256 board.dump objects.tar revision > checksums)
-)
+umask 077
+cargo build --locked --release -p collaborative-board-portability
+backup=$(mktemp -d)
+archive=target/release/board-archive
+"$archive" export data/sqlite/board.sqlite3 data/sqlite/objects "$backup/board"
+"$archive" verify "$backup/board"
+git rev-parse HEAD > "$backup/revision"
 ```
 
-Check that every command succeeded. Store the backup in encrypted storage. Preserve client credentials separately. External references require separate backups of the referenced files.
+Keep the verified backup and revision off the live disk. For Docker, stop the container, then use `docker compose --env-file .env.sqlite cp server:/var/lib/board/. "$backup/source"` after creating a private `"$backup/source"` directory. Substitute that directory for `data/sqlite` in the export command. For S3, use `--s3` in place of the objects directory with the [server storage settings](production.md#service-setup).
 
 ## Restore into a fresh project
 
-Use a trusted backup and a clean checkout at the recorded revision. Set `backup` to the backup directory. If the checkout lacks a private `.env`, generate one as above. Choose an unused Compose project name and local port. Reusing an existing project's volumes could mix two boards.
+Import to an unused directory. Keep a restored copy isolated until you have checked revocations, grants and files. A restored database can reinstate credentials valid at backup time.
 
 ```sh
-(
-  set -eu
-  (cd "$backup" && openssl dgst -sha256 board.dump objects.tar revision | diff checksums -)
-  export COMPOSE_PROJECT_NAME="board-restore-$(openssl rand -hex 6)"
-  export BOARD_PORT=13000
-  printf 'Restore project: %s\n' "$COMPOSE_PROJECT_NAME"
-  docker compose up -d --wait db
-  docker compose exec -T db pg_restore -U postgres -d board \
-    --single-transaction --no-owner --no-acl < "$backup/board.dump"
-  docker compose build server
-  docker compose run --rm -T --no-deps --entrypoint tar server \
-    -C /var/lib/board -xf - < "$backup/objects.tar"
-  docker compose up --build -d
-  curl --fail --retry 5 --retry-connrefused http://127.0.0.1:13000/healthz
-)
+"$archive" import "$backup/board" "$backup/restored"
+install -m 600 data/sqlite/local-owner.json "$backup/restored/local-owner.json"
+BOARD_DATA_DIR="$backup/restored" BOARD_PORT=3310 ./scripts/start-local.sh
 ```
 
-Use the original owner's credential to compare channels, parent links and trial counts. Download a restored file and compare `openssl dgst -sha256` with its recorded digest. Keep the source intact until both checks pass. Use `docker compose -p <restore-project> stop` to stop the restored copy.
+Use the matching owner file from your separate backup for disaster recovery. Verify a known experiment, its graph parents, the most recent handoff and the original file hashes before switching clients. Stop the test instance before moving its directory. The [hosting guide](production.md) covers TLS, access tokens and remote storage.

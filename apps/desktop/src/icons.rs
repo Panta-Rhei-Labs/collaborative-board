@@ -1,9 +1,31 @@
-//! Original monochrome marks on a 16-unit grid, independent of system fonts.
+//! Application icon and monochrome controls, independent of system fonts.
 use crate::Msg;
 use iced::{
     Color, Element, Point, Rectangle, Renderer, Size, Theme, Vector, mouse,
     widget::canvas::{self, Frame, LineCap, LineJoin, Path, Stroke, path::Builder},
 };
+
+pub(crate) fn window_icon() -> Option<iced::window::Icon> {
+    let png = include_bytes!("../assets/collaboration-board.png");
+    let mut reader = png::Decoder::new(&png[..]).read_info().ok()?;
+    let mut pixels = vec![0; reader.output_buffer_size()];
+    let frame = reader.next_frame(&mut pixels).ok()?;
+    iced::window::icon::from_rgba(pixels, frame.width, frame.height).ok()
+}
+
+#[test]
+fn window_icon_has_artwork_and_transparent_margins() {
+    let (pixels, size) = window_icon().expect("bundled RGBA icon").into_raw();
+    assert_eq!(size.width, size.height);
+    assert_eq!(pixels[3], 0);
+    assert!(
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] == 255)
+    );
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Icon {

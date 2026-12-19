@@ -1,4 +1,4 @@
-"""Run the native board on local Supabase, or test a disposable project."""
+"""Run the local SQLite server, desktop or both."""
 
 import argparse
 import fcntl
@@ -8,200 +8,21 @@ import os
 import secrets
 import signal
 import socket
-import stat
+import sqlite3
 import subprocess
 import sys
-import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PORT = 3300
-AUTH_URL = "http://127.0.0.1:54321"
 START_SERVER = "Start ./scripts/start-local.sh server in another terminal first."
-CLI = ["npx", "--yes", "supabase@3.6.0"]
 BASE = {
     k: v
     for k, v in os.environ.items()
-    if not k.startswith(("BOARD_", "SUPABASE_", "AWS_", "PG"))
+    if not k.startswith(("BOARD_", "AWS_", "PG"))
     and k not in {"DATABASE_URL", "OPENAI_API_KEY", "DOCKER_HOST", "DOCKER_CONTEXT"}
 }
-
-
-def output(*args, env=BASE):
-    return subprocess.check_output(args, env=env, text=True).strip()
-
-
-def local_docker():
-    if os.environ.get("DOCKER_HOST") and not os.environ["DOCKER_HOST"].startswith(
-        "unix://"
-    ):
-        raise SystemExit("A local Docker socket is required")
-    context = os.environ.get("DOCKER_CONTEXT") or output("docker", "context", "show")
-    host = os.environ.get("DOCKER_HOST") or output(
-        "docker",
-        "context",
-        "inspect",
-        context,
-        "--format",
-        "{{.Endpoints.docker.Host}}",
-    )
-    if not host.startswith("unix://"):
-        raise SystemExit("A local Docker socket is required")
-    BASE["DOCKER_HOST"] = host
-
-
-def check_bindings(project, network):
-    # The CLI can reuse an already running project started on a different network.
-    ids = output(
-        "docker", "ps", "-q", "--filter", "label=com.supabase.cli.project=" + project
-    ).splitlines()
-    if not ids:
-        raise SystemExit("No local Supabase containers found")
-    bindings = output(
-        "docker",
-        "inspect",
-        "--format",
-        "{{.HostConfig.NetworkMode}} {{json .NetworkSettings.Ports}}",
-        *ids,
-    )
-    for container in bindings.splitlines():
-        name, ports = container.split(" ", 1)
-        if name != network or any(
-            entry["HostIp"] != "127.0.0.1"
-            for entries in json.loads(ports).values()
-            for entry in entries or []
-        ):
-            raise SystemExit(
-                "Stop the existing Supabase project and restart via scripts/start-local.sh"
-            )
-
-
-def available_test_port() -> int:
-    # Avoid Linux's default ephemeral range while Docker pulls the test images.
-    for port in range(25321, 25421, 10):
-        try:
-            for offset in (-1, 0, 1, 3):
-                with socket.socket() as probe:
-                    probe.bind(("127.0.0.1", port + offset))
-        except OSError:
-            continue
-        return port
-    raise SystemExit("No free loopback port group for disposable Supabase")
-
-
-def configure_test(directory, project, port):
-    config = json.loads((ROOT / "supabase/config.jsonc").read_text())
-    config["project_id"] = project
-    config["api"]["port"] = port
-    config["db"]["port"] = port + 1
-    config["db"]["shadow_port"] = port - 1
-    config["studio"]["enabled"] = False
-    config["local_smtp"]["port"] = port + 3
-    folder = directory / "supabase"
-    folder.mkdir()
-    (folder / "config.jsonc").write_text(json.dumps(config))
-    # Use the same CLI overrides as development without real credentials.
-    (folder / ".env").write_text(
-        "SUPABASE_AUTH_EXTERNAL_GITHUB_ENABLED=true\n"
-        "SUPABASE_AUTH_EXTERNAL_GITHUB_CLIENT_ID=board-fixture\n"
-        f"SUPABASE_AUTH_EXTERNAL_GITHUB_SECRET={secrets.token_hex(32)}\n"
-    )
-
-
-@contextmanager
-def stack(test):
-    local_docker()
-    with tempfile.TemporaryDirectory(prefix="board-check-") as tmp:
-        directory = Path(tmp) if test else ROOT
-        project = (
-            "board-test-" + secrets.token_hex(8) if test else "collaborative-board"
-        )
-        port = available_test_port() if test else 54321
-        if test:
-            configure_test(directory, project, port)
-        elif (
-            json.loads((ROOT / "supabase/config.jsonc").read_text())["project_id"]
-            != project
-        ):
-            raise SystemExit("Unexpected local project ID")
-        network = project if test else "board-supabase-local"
-        option = "com.docker.network.bridge.host_binding_ipv4"
-        if (
-            network
-            not in output(
-                "docker", "network", "ls", "--format", "{{.Name}}"
-            ).splitlines()
-        ):
-            output("docker", "network", "create", "-o", option + "=127.0.0.1", network)
-        options = json.loads(output("docker", "network", "inspect", network))[0][
-            "Options"
-        ]
-        if options.get(option) != "127.0.0.1":
-            raise SystemExit("Unsafe Docker port binding for local Supabase")
-        cli = [*CLI, "--workdir", str(directory)]
-        try:
-            print(f"Starting Supabase project {project} on loopback", flush=True)
-            # CLI stdout includes credentials. Never echo or evaluate it.
-            subprocess.run(
-                [*cli, "start", "--network-id", network],
-                env=BASE,
-                stdout=subprocess.DEVNULL,
-                check=True,
-            )
-            check_bindings(project, network)
-            status = json.loads(output(*cli, "status", "-o", "json"))
-            origin = f"http://127.0.0.1:{port}"
-            if (
-                status["API_URL"] != origin
-                or status["STORAGE_S3_URL"] != origin + "/storage/v1/s3"
-                or status["DB_URL"]
-                != f"postgresql://postgres:postgres@127.0.0.1:{port + 1}/postgres"
-            ):
-                raise SystemExit("Unexpected local Supabase endpoints")
-            yield status, project
-        finally:
-            if test:
-                # Only the randomly named project created for this test can be discarded.
-                subprocess.run(
-                    [*cli, "stop", "--project-id", project, "--no-backup"],
-                    env=BASE,
-                    check=True,
-                )
-                subprocess.run(
-                    ["docker", "network", "rm", network], env=BASE, check=True
-                )
-
-
-def migrate(binary, status, project):
-    password = secrets.token_hex(32)
-    subprocess.run(
-        [binary, "migrate"], env=BASE | {"DATABASE_URL": status["DB_URL"]}, check=True
-    )
-    with (ROOT / "scripts/grant-runtime.sql").open() as grants:
-        subprocess.run(
-            [
-                "docker",
-                "exec",
-                "-i",
-                "-e",
-                "BOARD_APP_PASSWORD",
-                "supabase_db_" + project,
-                "psql",
-                "-Xq",
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-U",
-                "postgres",
-                "-d",
-                "postgres",
-            ],
-            env=BASE | {"BOARD_APP_PASSWORD": password},
-            stdin=grants,
-            check=True,
-        )
-    return status["DB_URL"].replace("postgres:postgres@", f"board_app:{password}@")
 
 
 @contextmanager
@@ -236,148 +57,135 @@ def server(binary, env, port):
                 process.wait()
 
 
-def client_env(port: int, auth_url: str, key: str) -> dict[str, str]:
-    if (
-        not key.startswith("sb_publishable_")
-        or not key.removeprefix("sb_publishable_")
-        or not key.isascii()
-        or not key.isprintable()
-        or " " in key
-    ):
-        raise SystemExit("Expected a Supabase publishable key")
-    return BASE | {
-        "BOARD_URL": f"http://127.0.0.1:{port}",
-        "BOARD_SUPABASE_URL": auth_url,
-        "BOARD_SUPABASE_PUBLISHABLE_KEY": key,
-    }
-
-
-def ready_file() -> Path:
-    directory = ROOT / "data"
-    if directory.is_symlink():
-        raise SystemExit("Refusing a symbolic link at data")
-    return directory / "local-api.ready"
-
-
-@contextmanager
-def publish_server(key: str):
-    # Publish only after our child has bound the port. Keep the lock until exit
-    # so a stale file after a crash never authorizes a different local service.
-    path = ready_file()
-    path.parent.mkdir(mode=0o700, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as ready:
-        fcntl.flock(ready, fcntl.LOCK_EX)
-        ready.write(key)
-        ready.flush()
-        os.replace(ready.name, path)
+def owner_token(owner: Path, port: int, admin: str | None) -> str:
+    if admin:
+        pending = owner.with_suffix(".pending")
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
         try:
-            yield
+            # A lost response may follow a successful commit. Leave the marker.
+            with pending.open("xb") as out:
+                conn.request(
+                    "POST",
+                    "/v1/workspaces",
+                    json.dumps({"name": "Local board", "owner": "Owner"}),
+                    {
+                        "Authorization": f"Bearer {admin}",
+                        "Content-Type": "application/json",
+                    },
+                )
+                response = conn.getresponse()
+                if response.status != 200:
+                    raise SystemExit(
+                        f"Workspace creation failed (HTTP {response.status})"
+                    )
+                out.write(response.read())
+                out.flush()
+                os.fsync(out.fileno())
+            pending.rename(owner)
         finally:
-            path.unlink(missing_ok=True)
+            conn.close()
+    record = json.loads(owner.read_text())
+    token = record.get("token")
+    if not isinstance(token, str) or not token.startswith("cb_"):
+        raise SystemExit("Invalid local owner file")
+    return token
 
 
-def desktop_env() -> dict[str, str]:
-    # No Docker socket, migrations, password rotation or privileged CLI output.
-    try:
-        fd = os.open(ready_file(), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
-        raise SystemExit(START_SERVER) from None
-    with os.fdopen(fd) as ready:
-        info = os.fstat(fd)
-        if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_uid != os.getuid()
-            or info.st_mode & 0o077
-        ):
-            raise SystemExit("Unsafe local API readiness file")
+def run(mode: str, target: Path) -> None:
+    binary = target / "collaborative-board-server"
+    directory = Path(os.getenv("BOARD_DATA_DIR", "data/sqlite")).absolute()
+    port = int(os.getenv("BOARD_PORT", "3300"))
+    if not 1 <= port <= 65535 or any(ch in str(directory) for ch in "?%#"):
+        raise SystemExit("Invalid BOARD_PORT or BOARD_DATA_DIR")
+    if directory.is_symlink() or (ROOT / "data").is_symlink():
+        raise SystemExit("Refusing a symbolic link for the board directory")
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    db = directory / "board.sqlite3"
+    owner = directory / "local-owner.json"
+    ready = directory / "local-api.ready"
+    objects = directory / "objects"
+    for path in (directory, db, owner, ready, objects):
+        if path.is_symlink():
+            raise SystemExit(f"Refusing symbolic link at {path}")
+        if path.exists():
+            info = path.stat()
+            if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise SystemExit(f"Expected private user-only permissions on {path}")
+    if owner.with_suffix(".pending").exists() or (owner.exists() and not db.exists()):
+        raise SystemExit(
+            f"Check incomplete workspace or missing credentials in {directory}"
+        )
+    desktop = target / "collaborative-board-desktop"
+    client = BASE | {"BOARD_URL": f"http://127.0.0.1:{port}"}
+    if mode == "desktop" or (mode == "combined" and ready.exists()):
+        # A stale file alone must never authorize a new service after a crash.
+        if not ready.exists():
+            raise SystemExit(START_SERVER)
+        with ready.open() as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if lock.read() != str(port):
+                    raise SystemExit(START_SERVER) from None
+                client["BOARD_TOKEN"] = owner_token(owner, port, None)
+                os.execve(desktop, [desktop], client)
+            else:
+                if mode == "desktop":
+                    raise SystemExit(START_SERVER)
+
+    with ready.open("a+") as lock:
         try:
-            fcntl.flock(ready, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            pass
-        else:
-            raise SystemExit(START_SERVER)
-        key = ready.read(1024)
-
-    connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=3)
-    try:
-        connection.request("GET", "/healthz")
-        response = connection.getresponse()
-        if response.status != 200 or response.read(3) != b"ok":
-            raise SystemExit(START_SERVER)
-    except (OSError, http.client.HTTPException):
-        raise SystemExit(START_SERVER) from None
-    finally:
-        connection.close()
-    return client_env(PORT, AUTH_URL, key)
+            raise SystemExit("This board already has a running launcher") from None
+        lock.truncate(0)
+        backend = BASE | {
+            "DATABASE_URL": f"sqlite://{db}",
+            "BOARD_BIND": f"127.0.0.1:{port}",
+            "BOARD_STORAGE": str(objects),
+            "BOARD_MIGRATE": "true",
+        }
+        # Avoid creating a fresh database when an unrelated process owns the port.
+        with socket.socket() as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind(("127.0.0.1", port))
+        admin = None
+        if not owner.exists():
+            if db.exists():
+                # Retry interrupted initial migrations only for an empty board.
+                check = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+                try:
+                    exists = check.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspaces'"
+                    ).fetchone()
+                    if (
+                        exists
+                        and check.execute("SELECT 1 FROM workspaces LIMIT 1").fetchone()
+                    ):
+                        raise SystemExit("Restore the owner credential for this board")
+                finally:
+                    check.close()
+            admin = secrets.token_hex(32)
+            backend["BOARD_ADMIN_TOKEN"] = admin
+        with server(binary, backend, port) as process:
+            client["BOARD_TOKEN"] = owner_token(owner, port, admin)
+            lock.write(str(port))
+            lock.flush()
+            print(f"API ready at {client['BOARD_URL']} using {directory}", flush=True)
+            try:
+                if mode == "server":
+                    raise SystemExit(process.wait())
+                subprocess.run([desktop], env=client, check=True)
+            finally:
+                lock.truncate(0)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("test", "combined", "server", "desktop"))
+    parser.add_argument("mode", choices=("combined", "server", "desktop"))
     mode = parser.parse_args().mode
-    target = Path(os.getenv("CARGO_TARGET_DIR", "target")) / (
-        "debug" if mode == "test" else "release"
-    )
-    if mode == "desktop":
-        desktop = target / "collaborative-board-desktop"
-        os.execve(desktop, [desktop], desktop_env())
-    # Only the API owner can migrate and rotate the runtime password.
-    with (ROOT / "supabase/config.jsonc").open() as config:
-        if mode != "test":
-            try:
-                fcntl.flock(config, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise SystemExit("The local API launcher is already running") from None
-        run(mode, target)
-
-
-def run(mode: str, target: Path) -> None:
-    test = mode == "test"
-    binary = target / "collaborative-board-server"
-    # Check before rotating the runtime password or starting any services.
-    with socket.socket() as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            probe.bind(("127.0.0.1", 0 if test else PORT))
-        except OSError as error:
-            raise SystemExit(f"Cannot bind the local API port: {error}") from None
-        port = probe.getsockname()[1]
-    with stack(test) as (status, project):
-        client = client_env(port, status["API_URL"], status["PUBLISHABLE_KEY"])
-        bucket = "board-artifacts"
-        backend = client | {
-            "DATABASE_URL": migrate(binary, status, project),
-            "BOARD_BIND": f"127.0.0.1:{port}",
-            "BOARD_S3_ENDPOINT": status["STORAGE_S3_URL"],
-            "BOARD_S3_BUCKET": bucket,
-            "BOARD_S3_REGION": status["S3_PROTOCOL_REGION"],
-            "BOARD_S3_ACCESS_KEY_ID": status["S3_PROTOCOL_ACCESS_KEY_ID"],
-            "BOARD_S3_SECRET_ACCESS_KEY": status["S3_PROTOCOL_ACCESS_KEY_SECRET"],
-        }
-        with server(binary, backend, port) as process:
-            if test:
-                test_env = client | {
-                    "BOARD_S3_BUCKET": bucket,
-                    "SUPABASE_SERVICE_ROLE_KEY": status["SERVICE_ROLE_KEY"],
-                }
-                subprocess.run(
-                    [sys.executable, "-B", "tests/supabase.py"],
-                    env=test_env,
-                    check=True,
-                )
-            else:
-                print("Supabase Studio at", status["STUDIO_URL"], flush=True)
-                if mode == "server":
-                    with publish_server(status["PUBLISHABLE_KEY"]):
-                        print(
-                            "API ready. Run ./scripts/start-local.sh desktop "
-                            "in another terminal.",
-                            flush=True,
-                        )
-                        raise SystemExit(process.wait())
-                subprocess.run(
-                    [target / "collaborative-board-desktop"], env=client, check=True
-                )
+    target = Path(os.getenv("CARGO_TARGET_DIR", "target")) / "release"
+    run(mode, target)
 
 
 if __name__ == "__main__":

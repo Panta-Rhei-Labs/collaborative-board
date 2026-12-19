@@ -4,14 +4,13 @@
 !apps/
 !apps/*/
 !apps/*/Cargo.toml
-!apps/*/build.rs
 !apps/*/src/
 !apps/*/src/**
 !crates/
 !crates/*/
 !crates/*/Cargo.toml
+!crates/*/build.rs
 !crates/*/src/
 !crates/*/src/**
-!supabase/
-!supabase/migrations/
-!supabase/migrations/*.sql
+!crates/storage/migrations/
+!crates/storage/migrations/*.sql

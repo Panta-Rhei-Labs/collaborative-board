@@ -13,9 +13,9 @@ const IO_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct Storage(Arc<dyn ObjectStore>);
 
-// The CLI exposes S3 over HTTP on loopback. Never enable HTTP for remote stores.
+// Plain HTTP is reserved for an explicitly local S3-compatible store.
 fn allow_local_http(endpoint: &str) -> Result<bool> {
-    let url = reqwest::Url::parse(endpoint).map_err(|_| Error::bad("invalid_s3_endpoint"))?;
+    let url = url::Url::parse(endpoint).map_err(|_| Error::bad("invalid_s3_endpoint"))?;
     if !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
@@ -25,7 +25,7 @@ fn allow_local_http(endpoint: &str) -> Result<bool> {
     }
     match (url.scheme(), url.host_str()) {
         ("https", Some(_)) => Ok(false),
-        ("http", Some("127.0.0.1")) if url.path() == "/storage/v1/s3" => Ok(true),
+        ("http", Some("127.0.0.1")) => Ok(true),
         _ => Err(Error::bad("invalid_s3_endpoint")),
     }
 }
@@ -112,14 +112,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_local_supabase_can_use_plain_http() {
-        assert!(allow_local_http("http://127.0.0.1:54321/storage/v1/s3").unwrap());
-        assert!(!allow_local_http("https://example.com/storage/v1/s3").unwrap());
+    fn s3_plain_http_is_restricted_to_loopback() {
+        assert!(!allow_local_http("https://example.com:9443/s3").unwrap());
+        assert!(allow_local_http("http://127.0.0.1:9000").unwrap());
         for url in [
-            "http://127.0.0.1.example.org/storage/v1/s3",
-            "http://127.0.0.1@other.test/storage/v1/s3",
-            "http://127.0.0.1:8080/",
-            "http://example.org/storage/v1/s3",
+            "http://127.0.0.1.example.org",
+            "http://127.0.0.1@other.test",
+            "http://example.org",
+            "https://user:password@example.org",
+            "https://example.org/bucket?token=x",
+            "https://example.org/bucket#fragment",
+            "/s3",
         ] {
             assert!(allow_local_http(url).is_err());
         }

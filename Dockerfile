@@ -9,5 +9,5 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /usr/local/bin/collaborative-board-server /usr/local/bin/
 RUN install -d -m 700 -o 10001 -g 10001 /var/lib/board
 USER 10001:10001
-ENV BOARD_STORAGE=/var/lib/board
+ENV DATABASE_URL=sqlite:///var/lib/board/board.sqlite3 BOARD_STORAGE=/var/lib/board/objects
 ENTRYPOINT ["collaborative-board-server"]

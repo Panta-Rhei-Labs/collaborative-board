@@ -1,4 +1,4 @@
-use super::{App, Result};
+use crate::{App, Result};
 use object_store::path::Path;
 use std::time::Duration;
 
@@ -31,7 +31,7 @@ impl App {
         loop {
             let keys: Vec<(String, String, String)> = sqlx::query_as(
                 "SELECT workspace_id,channel_id,artifact_id FROM pending_object_deletions
-                 WHERE artifact_id > $1 ORDER BY artifact_id LIMIT 64",
+                 WHERE artifact_id > ?1 ORDER BY artifact_id LIMIT 64",
             )
             .bind(&last)
             .fetch_all(&self.pool)
@@ -43,14 +43,16 @@ impl App {
             for (workspace, channel, id) in keys {
                 last.clone_from(&id);
                 let key = Path::from_iter([workspace.as_str(), channel.as_str(), id.as_str()]);
+                // If project deletion raced an upload, remove its bytes last.
+                let _guard = self.object_locks.acquire(&id).await;
                 if self.storage.remove(&key).await.is_ok() {
                     removed.push(id);
                 } else {
                     complete = false;
                 }
             }
-            sqlx::query("DELETE FROM pending_object_deletions WHERE artifact_id = ANY($1)")
-                .bind(removed)
+            sqlx::query("DELETE FROM pending_object_deletions WHERE artifact_id IN (SELECT value FROM json_each(?1))")
+                .bind(sqlx::types::Json(removed))
                 .execute(&self.pool)
                 .await?;
         }

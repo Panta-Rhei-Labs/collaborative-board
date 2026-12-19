@@ -152,7 +152,7 @@ fn details(tool: &Value) -> El<'_> {
         .spacing(9)
         .padding(14);
     if let Some(route) = tool["rest"].as_str() {
-        content = content.push(detail("REST", route));
+        content = content.push(detail("HTTP", route));
     }
     content = content.push(detail(
         "REQUIRED",
@@ -177,6 +177,8 @@ fn example_args(tool: &Value, required: &[&str]) -> Value {
     for &key in required {
         args[key] = match key {
             "expected_revision" => json!(1),
+            "subscribed" | "active" => json!(true),
+            "reaction" => json!("agree"),
             "source_ids" => json!(["<source_id>"]),
             "relation" => json!("derived_from"),
             "outcome" => json!("completed"),

@@ -1,5 +1,5 @@
 use crate::{
-    Actor, App, Db, Error, Result, authenticate, bearer, call, dispatch, identity, required,
+    Actor, App, Db, Error, Result, authenticate_read, bearer, call, dispatch, identity, required,
 };
 use axum::{
     Json, Router,
@@ -27,7 +27,7 @@ pub fn routes() -> Router<App> {
         .route("/v1/channels/{channel_id}", patch(update))
 }
 
-// A notification only prompts a fresh authorized read. PostgreSQL owns the state.
+// A notification only prompts a fresh authorized read. SQLite owns the state.
 #[derive(Clone)]
 pub(crate) struct Change {
     workspace: String,
@@ -92,27 +92,30 @@ async fn directory(
     loop {
         // Subscribe before reading, and release all locks before waiting.
         let mut changes = app.changes.subscribe();
-        let (mut tx, actor) = authenticate(&app, token).await?;
+        let (mut tx, actor) = authenticate_read(&app, token).await?;
         let (tag, body) = identity::directory(&mut tx, &actor, previous).await?;
         tx.commit().await?;
         if let Some(body) = body {
             return Ok((
                 [
                     (header::ETAG, tag.as_str()),
+                    (header::HeaderName::from_static("x-board-operations"), "1"),
                     (header::CONTENT_TYPE, "application/json"),
                 ],
                 body,
             )
                 .into_response());
         }
-        if !wait_for_change(
+        let changed = tokio::select! {
+            _ = app.pool.close_event() => false,
+            signal = wait_for_change(
             &mut changes,
             &actor.workspace_id,
             actor.channel_id.as_deref(),
             deadline,
-        )
-        .await
-        {
+        ) => signal,
+        };
+        if !changed {
             return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, tag)]).into_response());
         }
     }
@@ -126,7 +129,7 @@ pub async fn edit(db: &mut Db, actor: &Actor, channel_id: &str, args: &Value) ->
         .as_i64()
         .ok_or(Error::bad("invalid_cursor"))?;
     let context = required(args, "context", 16000)?;
-    let updated = sqlx::query("UPDATE channels SET context=$1 WHERE id=$2 AND cursor=$3")
+    let updated = sqlx::query("UPDATE channels SET context=?1 WHERE id=?2 AND cursor=?3")
         .bind(context)
         .bind(channel_id)
         .bind(cursor)
@@ -163,7 +166,7 @@ pub async fn page(db: &mut Db, actor: &Actor, id: &str, args: &Value) -> Result<
     if after < 0 {
         return Err(Error::bad("invalid_cursor"));
     }
-    let head: i64 = sqlx::query_scalar("SELECT cursor FROM channels WHERE id=$1")
+    let head: i64 = sqlx::query_scalar("SELECT cursor FROM channels WHERE id=?1")
         .bind(id)
         .fetch_one(&mut *db)
         .await?;
@@ -178,9 +181,9 @@ pub async fn page(db: &mut Db, actor: &Actor, id: &str, args: &Value) -> Result<
     }
     let limit = if args["_stream"] == true { 1i64 } else { 100 };
     let mut items: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('actor_id',actor_id,'project_alias',project_alias,'reported_subagent',reported_subagent,
-            'operation',operation,'result',result,'cursor',cursor,'created_at',created_at)
-         FROM events WHERE channel_id=$1 AND cursor>$2 ORDER BY cursor LIMIT $3",
+        "SELECT json_object('actor_id',actor_id,'project_alias',project_alias,'reported_subagent',reported_subagent,
+            'operation',operation,'result',json(result),'cursor',cursor,'created_at',created_at)
+         FROM events WHERE channel_id=?1 AND cursor>?2 ORDER BY cursor LIMIT ?3",
     )
     .bind(id)
     .bind(after)
@@ -239,7 +242,10 @@ async fn events(
             }
             if items.is_empty() {
                 let deadline = Instant::now() + Duration::from_secs(MAX_WAIT);
-                wait_for_change(&mut changes, &actor.workspace_id, Some(&id), deadline).await;
+                tokio::select! {
+                    _ = app.pool.close_event() => break,
+                    _ = wait_for_change(&mut changes, &actor.workspace_id, Some(&id), deadline) => {}
+                }
             }
             changes = app.changes.subscribe();
             args["after"] = batch["cursor"].take();

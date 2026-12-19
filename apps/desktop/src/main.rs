@@ -2,9 +2,9 @@
 
 mod agents;
 use agents::AgentPage;
+mod community;
 mod graph;
 mod icons;
-mod sign_in;
 mod view;
 
 use collaborative_board_desktop::api::{
@@ -21,6 +21,12 @@ fn main() -> iced::Result {
         .window(iced::window::Settings {
             size: iced::Size::new(1300., 820.),
             min_size: Some(iced::Size::new(1020., 600.)),
+            icon: icons::window_icon(),
+            #[cfg(target_os = "linux")]
+            platform_specific: iced::window::settings::PlatformSpecific {
+                application_id: "collaboration-board".into(),
+                ..Default::default()
+            },
             ..Default::default()
         })
         .theme(Board::theme)
@@ -32,6 +38,9 @@ fn main() -> iced::Result {
 enum Tab {
     #[default]
     Chat,
+    Inbox,
+    Direct,
+    Find,
     Ideas,
     Graph,
     Files,
@@ -55,23 +64,14 @@ enum Form {
 
 #[derive(Clone)]
 enum Msg {
+    Community(community::Action),
+    Summary(String),
+    Metric(usize, usize, String),
+    AddMetric,
+    RemoveMetric(usize),
     Origin(String),
     Token(String),
-    Email(String),
-    Password(String),
-    Name(String),
-    Invitation(String),
-    ToggleSignup,
-    ToggleInvitation,
-    TogglePassword,
-    GitHubEnabled(api::Result<bool>),
-    GitHub,
-    BrowserReturned(u64, Box<api::Result<api::PendingLogin>>),
-    ConfirmSocial,
-    CancelSocial,
     Connect,
-    Connected(u64, Box<api::Result<Api>>),
-    SignedOut(u64, api::Result<()>),
     Account,
     SignOut,
     Theme,
@@ -86,6 +86,7 @@ enum Msg {
     Page(usize),
     Search(String),
     ToggleOverlay,
+    ToggleContext,
     Open(Form),
     Field(usize, String),
     Submit,
@@ -95,6 +96,7 @@ enum Msg {
     Reply(String),
     Send(bool),
     Upload(Option<String>, Option<String>),
+    AttachUpload(bool),
     Download(File),
     Agents(AgentPage),
     AgentSubmit,
@@ -121,16 +123,12 @@ impl std::fmt::Debug for Msg {
 
 #[derive(Default)]
 struct Board {
+    community: community::Community,
+    community_epoch: u64,
+    summary: String,
+    metrics: Vec<[String; 3]>,
     origin: String,
     token: String,
-    provider: Option<api::Result<api::Supabase>>,
-    login: api::Login,
-    show_password: bool,
-    show_invitation: bool,
-    github_enabled: Option<api::Result<bool>>,
-    browser_task: Option<iced::task::Handle>,
-    pending_login: Option<api::PendingLogin>,
-    invitation_email: Option<String>,
     api: Option<Api>,
     directory: Directory,
     people: Vec<Person>,
@@ -147,6 +145,7 @@ struct Board {
     sources: view::Sources,
     focus_link: Option<(String, String)>,
     hide_evidence: bool,
+    context_open: bool,
     generation: u64,
     loading: bool,
     poll: Option<tokio::sync::oneshot::Sender<()>>,
@@ -173,66 +172,25 @@ struct Board {
     reply: String,
 }
 
-// Never mix a self-hosted URL or token with the release's sign-in provider.
-fn use_bundled_settings(is_set: impl Fn(&str) -> bool) -> bool {
-    ![
-        "BOARD_URL",
-        "BOARD_TOKEN",
-        "BOARD_SUPABASE_URL",
-        "BOARD_SUPABASE_PUBLISHABLE_KEY",
-    ]
-    .into_iter()
-    .any(is_set)
-}
-
 impl Board {
-    fn boot() -> (Self, Task<Msg>) {
-        let bundled = use_bundled_settings(|name| std::env::var_os(name).is_some());
-        let setting = |name: &str, default: Option<&str>| {
-            if bundled {
-                default
-                    .map(String::from)
-                    .ok_or(std::env::VarError::NotPresent)
-            } else {
-                std::env::var(name)
-            }
-        };
-        let origin = setting("BOARD_URL", option_env!("BOARD_RELEASE_URL"));
-        let provider = match (
-            setting(
-                "BOARD_SUPABASE_URL",
-                option_env!("BOARD_RELEASE_SUPABASE_URL"),
-            ),
-            setting(
-                "BOARD_SUPABASE_PUBLISHABLE_KEY",
-                option_env!("BOARD_RELEASE_PUBLISHABLE_KEY"),
-            ),
-        ) {
-            (Err(std::env::VarError::NotPresent), Err(std::env::VarError::NotPresent)) => None,
-            (Ok(url), Ok(key)) => Some(match &origin {
-                Ok(board) => api::Supabase::new(board, &url, key),
-                Err(_) => Err("Configure BOARD_URL for Supabase sign-in.".into()),
-            }),
-            _ => Some(Err("Set both the Supabase URL and publishable key.".into())),
-        };
-        let origin = origin.unwrap_or_else(|_| "http://127.0.0.1:3000".into());
-        let token = if provider.is_none() {
-            std::env::var("BOARD_TOKEN").unwrap_or_default()
+    fn from_settings(setting: impl Fn(&str) -> Result<String, std::env::VarError>) -> Self {
+        let origin = setting("BOARD_URL");
+        // A token inherited from another session must never go to the default endpoint.
+        let token = if origin.is_ok() {
+            setting("BOARD_TOKEN").unwrap_or_default()
         } else {
             String::new()
         };
-        let mut app = Self {
-            origin,
-            provider,
+        Self {
+            origin: origin.unwrap_or_else(|_| "http://127.0.0.1:3300".into()),
             token,
             ..Default::default()
-        };
-        let task = if let Some(Ok(auth)) = app.provider.clone() {
-            Task::perform(
-                async move { auth.github_enabled().await },
-                Msg::GitHubEnabled,
-            )
-        } else if app.token.is_empty() {
+        }
+    }
+
+    fn boot() -> (Self, Task<Msg>) {
+        let mut app = Self::from_settings(|name| std::env::var(name));
+        let task = if app.token.is_empty() {
             Task::none()
         } else {
             app.update(Msg::Connect)
@@ -315,6 +273,10 @@ impl Board {
     }
 
     fn clear_project(&mut self) {
+        self.reset_community();
+        self.context_open = false;
+        self.summary.clear();
+        self.metrics.clear();
         self.leave_agents();
         self.invite.clear();
         self.selected.clear();
@@ -340,42 +302,76 @@ impl Board {
         let Some(api) = self.api.clone() else {
             return Task::none();
         };
-        let mut method = Method::POST;
-        let channel = format!("channels/{}", self.channel);
-        let idea = format!("ideas/{}", self.selected);
+        let channel = self.channel.clone();
+        let idea = self.selected.clone();
         let [a, b, c] = self.fields.clone();
-        let (path, payload) = match msg {
+        let (op, payload) = match msg {
             Msg::Submit => match self.form {
                 Form::None => return Task::none(),
                 Form::DeleteProject => {
                     if !self.can_delete_project() {
                         return Task::none();
                     }
-                    method = Method::DELETE;
-                    (
-                        channel,
-                        json!({"confirm_name":a,"expected_cursor":self.form_revision}),
-                    )
+                    let payload = json!({"confirm_name":a,"expected_cursor":self.form_revision});
+                    return self.save(async move {
+                        api.write(Method::DELETE, &format!("channels/{channel}"), payload)
+                            .await
+                    });
                 }
-                Form::Channel => ("channels".into(), json!({"name":a,"context":b})),
-                Form::Invite => ("principals".into(), json!({"name":a,"role":"member"})),
+                Form::Channel => {
+                    return self.save(async move {
+                        api.write(Method::POST, "channels", json!({"name":a,"context":b}))
+                            .await
+                    });
+                }
+                Form::Invite => {
+                    return self.save(async move {
+                        api.write(
+                            Method::POST,
+                            "principals",
+                            json!({"name":a,"role":"member"}),
+                        )
+                        .await
+                    });
+                }
                 Form::Revoke => {
-                    method = Method::DELETE;
-                    (format!("principals/{a}"), json!({}))
+                    return self.save(async move {
+                        api.write(Method::DELETE, &format!("principals/{a}"), json!({}))
+                            .await
+                    });
                 }
                 Form::Idea | Form::Child => {
-                    let mut payload = json!({"title":a,"hypothesis":b});
+                    let mut payload = json!({"channel_id":channel,"title":a,"hypothesis":b});
                     if self.form == Form::Child {
                         payload["links"] =
                             json!([{"relation":"derived_from","object_id":self.selected}])
                     }
-                    (format!("{channel}/ideas"), payload)
+                    ("create_idea", payload)
                 }
-                Form::Experiment => (
-                    format!("{idea}/experiments"),
-                    json!({"summary":a,"outcome":b,"metrics":[]}),
+                Form::Experiment => {
+                    let mut metrics = Vec::new();
+                    for [name, value, unit] in &self.metrics {
+                        let number = value.trim().parse::<serde_json::Number>();
+                        if name.trim().is_empty() || unit.trim().is_empty() || number.is_err() {
+                            self.error =
+                                "Each metric needs a name, a numeric value and a unit.".into();
+                            return Task::none();
+                        }
+                        metrics.push(
+                            json!({"name":name.trim(),"value":number.ok(),"unit":unit.trim()}),
+                        );
+                    }
+                    let mut payload =
+                        json!({"idea_id":idea,"summary":a,"outcome":b,"metrics":metrics});
+                    if !c.trim().is_empty() {
+                        payload["source_revision"] = json!(c.trim())
+                    }
+                    ("record_experiment", payload)
+                }
+                Form::Link => (
+                    "link_ideas",
+                    json!({"idea_id":idea,"object_id":a,"relation":b}),
                 ),
-                Form::Link => (format!("{idea}/links"), json!({"object_id":a,"relation":b})),
                 Form::Handoff => {
                     let Some(detail) = self.project.detail.as_ref() else {
                         return Task::none();
@@ -384,20 +380,20 @@ impl Board {
                     if let Some(last) = detail.experiments.last() {
                         sources.push(last.id.clone())
                     }
-                    (
-                        format!("{idea}/handoffs"),
-                        json!({"recipient_id":a,"question":b,"next_action":c,"expected_revision":self.form_revision,"source_ids":sources}),
-                    )
+                    let mut payload = json!({"idea_id":idea,"recipient_id":a,"question":b,"next_action":c,"expected_revision":self.form_revision,"source_ids":sources});
+                    if !self.summary.trim().is_empty() {
+                        payload["summary"] = json!(self.summary.trim())
+                    }
+                    ("handoff", payload)
                 }
             },
             Msg::Status(status) => {
                 let Some(detail) = self.project.detail.as_ref() else {
                     return Task::none();
                 };
-                method = Method::PATCH;
                 (
-                    idea,
-                    json!({"status":status,"expected_revision":detail.revision}),
+                    "update_idea",
+                    json!({"idea_id":idea,"status":status,"expected_revision":detail.revision}),
                 )
             }
             Msg::Send(thread) => {
@@ -405,7 +401,19 @@ impl Board {
                 if thread {
                     payload["idea_id"] = json!(self.selected);
                 }
-                (format!("{channel}/messages"), payload)
+                self.community.references[thread as usize].apply(&mut payload);
+                payload["channel_id"] = json!(channel);
+                ("post_message", payload)
+            }
+            Msg::AttachUpload(thread) => {
+                return self.save(async move {
+                    let idea_id = thread.then_some(idea);
+                    let file = api.upload(&channel, json!({"idea_id":idea_id})).await?;
+                    if file.is_null() {
+                        return Ok(Value::Null);
+                    }
+                    Ok(json!({"link_upload":thread,"id":file["id"]}))
+                });
             }
             Msg::Upload(idea_id, experiment_id) => {
                 let id = self.channel.clone();
@@ -420,7 +428,7 @@ impl Board {
             Msg::Download(file) => return self.save(async move { api.download(&file).await }),
             _ => return Task::none(),
         };
-        self.save(async move { api.write(method, &path, payload).await })
+        self.save(async move { api.command(op, payload).await })
     }
 
     fn session_error(&mut self, error: String) -> Task<Msg> {
@@ -434,52 +442,6 @@ impl Board {
     }
 
     fn connect(&mut self) -> Task<Msg> {
-        if let Some(provider) = &self.provider {
-            let Ok(provider) = provider else {
-                return Task::none();
-            };
-            if self.login.email.trim().is_empty() || self.login.password.is_empty() {
-                self.error = "Enter your email and password.".into();
-                return Task::none();
-            }
-            let email = self.login.email.trim();
-            if self
-                .invitation_email
-                .as_deref()
-                .is_some_and(|bound| bound != email)
-            {
-                self.error =
-                    "Email changed. Clear the invitation or enter it again for this account."
-                        .into();
-                return Task::none();
-            }
-            if let Err(error) = self.validate_workspace() {
-                self.error = error.into();
-                return Task::none();
-            }
-            if self.login.create && self.login.password.chars().count() < 10 {
-                self.error = "Use at least 10 characters for your password.".into();
-                return Task::none();
-            }
-            self.loading = true;
-            self.error.clear();
-            self.generation += 1;
-            let generation = self.generation;
-            self.show_password = false;
-            // Keep the invitation for a retry so a failed claim cannot silently
-            // turn into a personal workspace on the next sign-in.
-            self.invitation_email = (!self.login.invitation.is_empty()).then(|| email.to_owned());
-            let login = api::Login {
-                create: self.login.create,
-                email: self.login.email.clone(),
-                password: std::mem::take(&mut self.login.password),
-                invitation: self.login.invitation.clone(),
-                name: std::mem::take(&mut self.login.name),
-            };
-            return Task::perform(provider.clone().connect(login), move |r| {
-                Msg::Connected(generation, Box::new(r))
-            });
-        }
         match Api::new(&self.origin, &self.token) {
             Ok(api) => {
                 self.api = Some(api);
@@ -495,21 +457,8 @@ impl Board {
     }
 
     fn update(&mut self, msg: Msg) -> Task<Msg> {
-        if (self.loading || self.pending_login.is_some() || self.api.is_some())
-            && matches!(
-                msg,
-                Msg::Connect
-                    | Msg::Origin(_)
-                    | Msg::Token(_)
-                    | Msg::Email(_)
-                    | Msg::Password(_)
-                    | Msg::Name(_)
-                    | Msg::Invitation(_)
-                    | Msg::ToggleSignup
-                    | Msg::ToggleInvitation
-                    | Msg::TogglePassword
-                    | Msg::GitHub
-            )
+        if (self.loading || self.api.is_some())
+            && matches!(msg, Msg::Connect | Msg::Origin(_) | Msg::Token(_))
         {
             return Task::none();
         }
@@ -531,86 +480,54 @@ impl Board {
             self.account_open = false;
         }
         match msg {
+            Msg::Community(action) => return self.community_action(action),
+            Msg::Summary(summary) => self.summary = summary,
+            Msg::Metric(i, j, value) => {
+                if let Some(field) = self.metrics.get_mut(i).and_then(|m| m.get_mut(j)) {
+                    *field = value
+                }
+            }
+            Msg::AddMetric => {
+                if self.metrics.len() < 64 {
+                    self.metrics.push(Default::default())
+                }
+            }
+            Msg::RemoveMetric(i) => {
+                if i < self.metrics.len() {
+                    self.metrics.remove(i);
+                }
+            }
             Msg::CloseStatus => {}
             Msg::Account => self.account_open = !self.account_open,
-            Msg::Origin(_) | Msg::Token(_) if self.provider.is_some() => {}
             Msg::Origin(value) => {
                 self.origin = value;
                 self.token.clear();
             }
             Msg::Token(value) => self.token = value,
-            Msg::Email(value) => self.login.email = value,
-            Msg::Password(value) => self.login.password = value,
-            Msg::TogglePassword => self.show_password = !self.show_password,
-            Msg::ToggleInvitation => {
-                self.show_invitation = !self.show_invitation;
-                if !self.show_invitation {
-                    self.login.invitation.clear();
-                    self.invitation_email = None;
-                }
-                self.error.clear();
-            }
-            Msg::GitHubEnabled(github_enabled) => self.github_enabled = Some(github_enabled),
-            Msg::GitHub => return self.start_github(),
-            Msg::BrowserReturned(generation, result) => {
-                return self.browser_returned(generation, *result);
-            }
-            Msg::ConfirmSocial => return self.finish_social(),
-            Msg::CancelSocial => return self.cancel_social(),
-            Msg::Invitation(value) => {
-                if value.trim() != self.login.invitation.trim() {
-                    self.invitation_email = None;
-                }
-                self.login.invitation = value;
-            }
-            Msg::Name(value) => self.login.name = value,
-            Msg::ToggleSignup => {
-                self.login.create = !self.login.create;
-                self.show_password = false;
-                self.login.name.clear();
-                self.error.clear();
-            }
             Msg::Connect => return self.connect(),
-            Msg::Connected(generation, result) if generation == self.generation => {
-                self.loading = false;
-                self.login.create = false;
-                match *result {
-                    Ok(api) => {
-                        self.login = api::Login::default();
-                        self.show_invitation = false;
-                        self.invitation_email = None;
-                        self.api = Some(api);
-                        return self.reload(false);
-                    }
-                    Err(error) => self.error = error,
-                }
-            }
             Msg::SignOut => {
-                let api = self.api.take();
-                let generation = self.generation + 1;
                 *self = Self {
+                    generation: self.generation + 1,
                     origin: self.origin.clone(),
                     agent_epoch: self.agent_epoch + 1,
-                    provider: self.provider.clone(),
-                    github_enabled: std::mem::take(&mut self.github_enabled),
-                    generation,
+                    community_epoch: self.community_epoch + 1,
                     dark: self.dark,
                     ..Default::default()
                 };
-                if let Some(api) = api
-                    && self.provider.is_some()
-                {
-                    return Task::perform(api.logout(), move |r| Msg::SignedOut(generation, r));
-                }
             }
-            Msg::SignedOut(generation, Err(error))
-                if generation == self.generation && self.error.is_empty() =>
-            {
-                self.error = error
-            }
-            Msg::Connected(..) | Msg::SignedOut(..) => {}
             Msg::Theme => self.dark = !self.dark,
-            Msg::Reload => return self.reload(false),
+            Msg::Reload => return Task::batch([self.reload(false), self.refresh_community()]),
+            Msg::Poll
+                if !self.community.busy
+                    && matches!(self.tab, Tab::Inbox | Tab::Direct)
+                    && self.community.offset == 0 =>
+            {
+                let task = self.refresh_community();
+                if !self.loading && self.poll.is_none() {
+                    return Task::batch([task, self.reload(true)]);
+                }
+                return task;
+            }
             Msg::Poll if !self.loading && self.poll.is_none() => {
                 self.notice.clear();
                 return self.reload(self.selected.is_empty() || self.project.detail.is_some());
@@ -625,12 +542,7 @@ impl Board {
             Msg::Loaded(generation, result) if generation == self.generation => {
                 self.loading = false;
                 self.poll = None;
-                if result.is_ok()
-                    && matches!(
-                        self.error.as_str(),
-                        api::OFFLINE | api::AUTH_BUSY | api::RATE_LIMITED
-                    )
-                {
+                if result.is_ok() && self.error == api::OFFLINE {
                     self.error.clear();
                 }
                 match *result {
@@ -683,6 +595,21 @@ impl Board {
                         }
                         let id = data["id"].as_str().unwrap_or("").to_owned();
                         self.notice = "Saved".into();
+                        if let Some(thread) = data["link_upload"].as_bool() {
+                            self.community.references[thread as usize].attachment = id;
+                            self.notice = "File linked".into();
+                            return self.reload(false);
+                        }
+                        if let Some(op) = data["community_action"].as_str() {
+                            if op == "send_dm" {
+                                self.community.draft.clear();
+                                self.community.offset = 0;
+                            }
+                            if op == "react" {
+                                return self.reload(false);
+                            }
+                            return self.refresh_community();
+                        }
                         if self.form == Form::None && self.tab == Tab::Agents {
                             self.issued_agent(id, &data);
                             return self.reload(false);
@@ -711,6 +638,7 @@ impl Board {
                             Form::Idea | Form::Child => {
                                 self.form = Form::None;
                                 self.selected = id;
+                                self.community.references[1] = Default::default();
                                 self.reply.clear();
                                 self.project.detail = None;
                                 return self.reload(false);
@@ -718,6 +646,8 @@ impl Board {
                             _ => {}
                         }
                         if data["body"].is_string() {
+                            self.community.references[data["idea_id"].is_string() as usize] =
+                                Default::default();
                             if data["idea_id"].is_string() {
                                 self.reply.clear()
                             } else {
@@ -763,9 +693,17 @@ impl Board {
             Msg::ToolOpen(value) => self.tool_open = value,
             Msg::ToolFilter(value) => self.tool_filter = value,
             Msg::Tab(Tab::Agents) => return self.show_agents(AgentPage::Directory),
+            Msg::Tab(Tab::Inbox | Tab::Direct | Tab::Find) if self.form != Form::None => {
+                self.error = "Save or cancel the open form first.".into();
+            }
             Msg::Tab(tab) => {
                 self.leave_agents();
+                self.community_epoch += 1;
+                self.community.items = None;
+                self.community.busy = false;
+                self.community.offset = 0;
                 self.tab = tab;
+                return self.refresh_community();
             }
             Msg::Channel(id) => {
                 self.clear_project();
@@ -778,6 +716,7 @@ impl Board {
             }
             Msg::Select(id) => {
                 self.selected = id;
+                self.community.references[1] = Default::default();
                 self.reply.clear();
                 self.project.detail = None;
                 self.form = Form::None;
@@ -797,18 +736,23 @@ impl Board {
                     );
                 }
             }
+            Msg::ToggleContext => self.context_open = !self.context_open,
             Msg::ToggleOverlay => self.hide_evidence = !self.hide_evidence,
             Msg::Search(value) => self.query = value,
             Msg::Compose(value) => self.compose = value,
             Msg::Reply(value) => self.reply = value,
             Msg::Open(form) => {
-                if self.tab == Tab::Agents && form != Form::None {
+                if matches!(self.tab, Tab::Agents | Tab::Direct | Tab::Find | Tab::Inbox)
+                    && form != Form::None
+                {
                     self.leave_agents();
                     self.tab = Tab::Chat;
                 }
                 if form == Form::Link {
                     self.sources = view::Sources::new(&self.project.ideas, &self.selected);
                 }
+                self.summary.clear();
+                self.metrics.clear();
                 self.form = form;
                 self.form_revision = if form == Form::DeleteProject {
                     self.project.channel.as_ref().map(|c| c.cursor)
@@ -826,7 +770,12 @@ impl Board {
                 .into();
             }
             Msg::Field(i, value) => self.fields[i] = value,
-            Msg::Submit | Msg::Status(_) | Msg::Send(_) | Msg::Upload(..) | Msg::Download(_) => {
+            Msg::Submit
+            | Msg::Status(_)
+            | Msg::Send(_)
+            | Msg::AttachUpload(_)
+            | Msg::Upload(..)
+            | Msg::Download(_) => {
                 return self.submit(msg);
             }
             Msg::CopyToken => {
@@ -857,15 +806,18 @@ impl Board {
                 match key {
                     Tab if modifiers.shift() => return operation::focus_previous(),
                     Tab => return operation::focus_next(),
-                    Escape if self.browser_task.is_some() || self.pending_login.is_some() => {
-                        return self.cancel_social();
-                    }
                     _ if self.directory.actor.id.is_empty() => {}
                     Escape if self.form != Form::None => self.form = Form::None,
                     Escape if self.tab == crate::Tab::Agents => {
                         return self.show_agents(AgentPage::Directory);
                     }
-                    _ if self.tab == crate::Tab::Agents => {}
+                    _ if matches!(
+                        self.tab,
+                        crate::Tab::Agents
+                            | crate::Tab::Direct
+                            | crate::Tab::Find
+                            | crate::Tab::Inbox
+                    ) => {}
                     Escape => return self.update(Msg::Select(String::new())),
                     ArrowDown | ArrowUp
                         if self.form == Form::None && !self.project.ideas.is_empty() =>
@@ -967,69 +919,39 @@ mod tests {
     }
 
     #[test]
-    fn runtime_overrides_replace_the_entire_hosted_profile() {
-        assert!(use_bundled_settings(|_| false));
-        for name in [
-            "BOARD_URL",
-            "BOARD_TOKEN",
-            "BOARD_SUPABASE_URL",
-            "BOARD_SUPABASE_PUBLISHABLE_KEY",
-        ] {
-            assert!(!use_bundled_settings(|key| key == name));
-        }
+    fn desktop_defaults_to_loopback_and_requires_an_explicit_token_destination() {
+        use std::env::VarError::NotPresent;
+        let app = Board::from_settings(|name| match name {
+            "BOARD_TOKEN" => Ok("fixture".into()),
+            _ => Err(NotPresent),
+        });
+        assert_eq!(app.origin, "http://127.0.0.1:3300");
+        assert!(app.token.is_empty());
+
+        let app = Board::from_settings(|name| match name {
+            "BOARD_URL" => Ok("https://board.example.org".into()),
+            "BOARD_TOKEN" => Ok("fixture".into()),
+            _ => Err(NotPresent),
+        });
+        assert_eq!(app.origin, "https://board.example.org");
+        assert_eq!(app.token, "fixture");
     }
 
     #[test]
-    fn failed_invite_keeps_the_claim_available_on_sign_in() {
-        let origin = "http://127.0.0.1:3300";
-        let mut app = Board {
-            origin: origin.into(),
-            provider: Some(api::Supabase::new(
-                origin,
-                "http://127.0.0.1:54321",
-                "sb_publishable_fixture".into(),
-            )),
-            ..Board::default()
-        };
-        let _ = app.update(Msg::Origin("https://example.org".into()));
-        let _ = app.update(Msg::Token("fixture".into()));
-        assert_eq!(app.origin, origin);
+    fn switching_origin_discards_the_token_and_an_active_session_rejects_edits() {
+        let mut app = Board::default();
+        let _ = app.update(Msg::Token("first".into()));
+        let _ = app.update(Msg::Origin("http://127.0.0.1:3300".into()));
         assert!(app.token.is_empty());
-        let _ = app.update(Msg::ToggleSignup);
-        let _ = app.update(Msg::Email("test@example.org".into()));
-        let _ = app.update(Msg::ToggleInvitation);
-        let _ = app.update(Msg::Invitation("invite".into()));
-        let _ = app.update(Msg::Password("short".into()));
+        let _ = app.update(Msg::Token("second".into()));
         let _ = app.update(Msg::Connect);
-        assert!(!app.loading);
-        let _ = app.update(Msg::Password("fixture password".into()));
-        let _ = app.update(Msg::Connect);
-        assert!(app.loading && app.login.password.is_empty());
-        let generation = app.generation;
-        let _ = app.update(Msg::Connected(
-            generation,
-            Box::new(Err("Claim denied".into())),
-        ));
-        assert!(!app.loading && !app.login.create);
-        assert_eq!(app.login.email, "test@example.org");
-        assert_eq!(app.login.invitation, "invite");
-        let _ = app.update(Msg::Email("different@example.org".into()));
-        let _ = app.update(Msg::Password("fixture password".into()));
-        let _ = app.update(Msg::Connect);
-        assert!(!app.loading && app.error.contains("Email changed"));
-        let _ = app.update(Msg::Invitation("   ".into()));
-        let _ = app.update(Msg::Connect);
-        assert!(!app.loading && app.error.contains("invitation"));
-        let _ = app.update(Msg::ToggleInvitation);
-        let _ = app.update(Msg::Connect);
-        assert!(app.loading);
+        assert!(app.token.is_empty() && app.api.is_some());
+        let _ = app.update(Msg::Token("third".into()));
+        let _ = app.update(Msg::Origin("https://other.example.org".into()));
+        assert_eq!(app.origin, "http://127.0.0.1:3300");
+        assert!(app.token.is_empty());
         let _ = app.update(Msg::SignOut);
-        let _ = app.update(Msg::Connected(
-            generation,
-            Box::new(Api::new(origin, "stale")),
-        ));
-        assert!(app.api.is_none() && app.provider.is_some());
-        assert!(app.login.email.is_empty() && app.login.invitation.is_empty());
+        assert!(app.api.is_none());
     }
 
     #[test]

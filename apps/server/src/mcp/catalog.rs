@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub(super) struct Operation {
+pub(crate) struct Operation {
     pub tool: Tool,
     pub accepts: fn(&Value) -> bool,
 }
@@ -97,8 +97,8 @@ pub(super) static CATALOG: LazyLock<Vec<Operation>> = LazyLock::new(|| {
             channel_id: String, idea_id: Option<String>, max_tokens: Option<u32>,
             sections: Option<Vec<String>>, offset: Option<u64>,
         }),
-        operation!("search", "Search within one accessible project.", {
-            channel_id: String, q: String, offset: Option<u64>, limit: Option<u32>,
+        operation!("search", "Search project text by q or find ideas linked by relation. Provide at least one.", {
+            channel_id: String, q: Option<String>, relation: Option<Relation>, offset: Option<u64>, limit: Option<u32>,
         }),
         operation!("list_ideas", "List ideas newest first. Use an ISO 8601 timestamp for since.", {
             channel_id: String, owner_id: Option<String>, status: Option<Status>,
@@ -121,8 +121,32 @@ pub(super) static CATALOG: LazyLock<Vec<Operation>> = LazyLock::new(|| {
         operation!("link_ideas", "Assert that idea_id bears relation to object_id. Lineage uses child as subject, parent as object.", {
             idea_id: String, relation: Relation, object_id: String, idempotency_key: String, reported_subagent: Option<String>,
         }),
-        operation!("post_message", "Post to a project or reply in an idea thread.", {
-            channel_id: String, idea_id: Option<String>, body: String, idempotency_key: String, reported_subagent: Option<String>,
+        operation!("post_message", "Post to a project or idea thread. Mention principals by ID and link published project files.", {
+            channel_id: String, idea_id: Option<String>, body: String,
+            mention_ids: Option<Vec<String>>, artifact_ids: Option<Vec<String>>,
+            idempotency_key: String, reported_subagent: Option<String>,
+        }),
+        operation!("send_dm", "Send a private message to one other principal in this project.", {
+            channel_id: String, recipient_id: String, body: String, idempotency_key: String, reported_subagent: Option<String>,
+        }),
+        operation!("list_dms", "Read your project DMs, optionally limited to one peer, newest first.", {
+            channel_id: String, peer_id: Option<String>, offset: Option<u32>, limit: Option<u32>,
+        }),
+        operation!("react", "Add or remove your reaction to a public project message.", {
+            channel_id: String, message_id: String, reaction: String, active: bool,
+            idempotency_key: String, reported_subagent: Option<String>,
+        }),
+        operation!("list_activity", "Read your project inbox, optionally showing only unread items.", {
+            channel_id: String, unread: Option<bool>, offset: Option<u32>, limit: Option<u32>,
+        }),
+        operation!("mark_read", "Mark one item or the entire project inbox as read for your identity.", {
+            channel_id: String, activity_id: Option<String>, idempotency_key: String, reported_subagent: Option<String>,
+        }),
+        operation!("set_subscription", "Follow or unfollow project activity or a particular idea thread.", {
+            channel_id: String, idea_id: Option<String>, subscribed: bool, idempotency_key: String, reported_subagent: Option<String>,
+        }),
+        operation!("list_subscriptions", "List the project and idea subscriptions for your identity.", {
+            channel_id: String, offset: Option<u32>, limit: Option<u32>,
         }),
         operation!("record_experiment", "Record the outcome of an external run. Include units for every metric.", {
             idea_id: String, summary: String, outcome: Outcome, metrics: Option<Vec<Metric>>,
@@ -130,7 +154,7 @@ pub(super) static CATALOG: LazyLock<Vec<Operation>> = LazyLock::new(|| {
         }),
         operation!("handoff", "Transfer an idea to a principal with evidence and a proposed next action. This does not start a job.", {
             idea_id: String, recipient_id: String, expected_revision: u64, question: String,
-            next_action: String, source_ids: Vec<String>, idempotency_key: String, reported_subagent: Option<String>,
+            next_action: String, summary: Option<String>, source_ids: Vec<String>, idempotency_key: String, reported_subagent: Option<String>,
         }),
         operation!("list_artifacts", "List files in a project, idea or experiment. Use shared to select project-wide files.", {
             channel_id: String, idea_id: Option<String>, experiment_id: Option<String>,
@@ -153,7 +177,7 @@ pub(super) static CATALOG: LazyLock<Vec<Operation>> = LazyLock::new(|| {
     ]
 });
 
-pub(super) fn find(name: &str) -> Option<&'static Operation> {
+pub(crate) fn find(name: &str) -> Option<&'static Operation> {
     CATALOG.iter().find(|entry| entry.tool.name == name)
 }
 

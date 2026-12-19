@@ -1,60 +1,51 @@
 # Architecture
 
-**Decision** — Deploy one Rust service with two request adapters and one durable store for structured state. Keep the desktop client a separate process. This is the target design. The [README](../README.md) lists what runs today.
+Collaboration Board v0.4 runs one Rust server per SQLite database. A personal board runs on the same computer as the Iced desktop. A team can run the server on a shared host and connect over HTTPS. Both use the same application operations, research graph and artifact format.
 
 ```text
-Linux / macOS / Windows              External agents
-  Rust desktop + memory                REST or MCP
-           | REST + SSE                   |
-           +---------------+--------------+
-                           |
-                Axum + Tokio process
-           REST /v1    /mcp    Event stream
-                           |
-             Authorized application operations
-          identity | projects | ideas | evidence
-                           |
-         +-----------------+-------------------+
-         |                 |                   |
-  PostgreSQL + SQLx    Token checks      S3-compatible API
-  records and events   role grants    private objects
+Native Iced desktop                   External agents
+        | HTTP                         | HTTP or MCP
+        +-------------------+----------+
+                            |
+                   Axum + Tokio server
+              /v1/operations/{name}   /mcp
+              resource routes and SSE
+                            |
+             Authorization and transactions
+                     |             |
+               SQLite (WAL)     Managed files
+               local disk       local disk or S3
 ```
+
+The server owns the database and object credentials. Clients keep their own credentials. The desktop holds an in-memory view and needs a reachable server. Independent copies have no merge or synchronization protocol.
 
 ## How an experiment reaches a desktop
 
-1. An external agent runs a trial in its own environment. It submits a result through the [MCP or REST contract](specs/agents.md).
-2. The adapter parses the request. The application resolves the principal, checks membership and loads the idea in scope.
-3. One transaction records the experiment, retry receipt and change event. The response includes the experiment ID and revision.
-4. The desktop [waits for directory changes](api.md#watch-the-directory). PostgreSQL hashes the visible channels and principals in one statement and skips returning the JSON when the hash matches. The desktop reloads the active project only when its cursor changes. SSE clients can replay events from a durable cursor.
-5. The inspector resolves the latest result and links to the original run. Uploads become visible only after [artifact verification](specs/data.md#artifacts).
+1. An agent runs a trial externally and calls [record_experiment](specs/agents.md#operation-map) through HTTP or MCP. The server resolves the idea's project and checks the caller's membership and permission.
+2. One transaction records the experiment, shared event, retry receipt and subscriber activity. The result includes the experiment ID. The agent can use it to [publish a verified file](storage.md#publish-a-file).
+3. The server commits before responding or waking listeners. Retrying the same input with the same actor, operation and key through either adapter returns the original result.
+4. The desktop [watches the directory](api.md#watch-the-directory) with conditional HTTP requests. It refreshes the active project when its cursor changes. Other clients can replay project changes over SSE. Personal activity uses a separate inbox.
+5. The inspector shows the latest result. A handoff can transfer ownership with a question, a summary, citations and a next action. An agent returning later can request bounded context and inspect the cited sources.
 
 ## Why one service
 
-Separate API and MCP implementations would each need to handle a lost response and a subsequent retry. A single operation can return the original experiment through either adapter. Both adapters deploy together, so transport changes share a release cycle.
+The [operation catalog](../apps/server/src/mcp/catalog.rs) defines the inputs for JSON operations and MCP tools. Both adapters enter the same [dispatcher](../apps/server/src/lib.rs). The MCP adapter runs in process, so a tool call requires no second HTTP request to the server. Resource routes continue to support older clients, identity administration, file transfer and streams.
 
-Begin with modules inside `apps/server` for handlers, commands and persistence as each gains a caller. Keep value types and graph rules in `collaborative-board-domain`. Avoid a separate service per entity.
+The [domain crate](../crates/domain/) defines graph semantics. The [server](../apps/server/) implements authorized operations, including recursive lineage checks and FTS5 search. The [storage crate](../crates/storage/) owns SQLx connection policy and migrations. The [portability crate](../crates/portability/) builds the archive command. The [desktop](../apps/desktop/) owns the graph layout and presentation.
 
 ## State and scaling
 
-PostgreSQL owns membership, conversations, graph edges, experiments, artifact metadata, receipts and event cursors. Use indexed edge lookups, recursive traversal and full-text search before adding a second database. Request graph neighborhoods and bounded pages. Do not load every message to render a channel.
+The server takes an exclusive advisory lock on a sibling `.server.lock` file. Keep the database, WAL and lock on persistent local storage. SQLite allows concurrent readers and one writer across all projects. Writes acquire the writer slot before checking mutable permissions, revisions or graph ancestry. File uploads and verification release SQLite before object I/O. A per-key guard orders uploads and cleanup. The server rechecks authorization and reservation state before committing metadata.
 
-The Rust process sends bounded in-memory notifications after a commit. Waiters subscribe before reading and return the database connection before waiting. On a notification or queue overflow they recheck authorization and read fresh state. Idle waits expire after 20 seconds. A write on another replica or a missed notification becomes visible on the next database check. Database locks and uniqueness constraints hold across processes. The channel write lock is a throughput limit for a busy channel. Measure queue time and commit latency before changing ordering guarantees.
+Readers release their database connection before waiting. In-process notifications prompt a new authorized read. The directory wait expires after at most 20 seconds. Project cursors provide durable ordering. Private messages, subscriptions and read markers use separate records and never advance the shared cursor.
 
 ## Deployment choices
 
-| Environment | Backend | Services |
+| Environment | Entry point | State |
 |---|---|---|
-| Local development | Rust on loopback | Supabase Auth, PostgreSQL and private Storage |
-| Integration tests | Isolated Rust process | Disposable Supabase and standalone PostgreSQL 17, synthetic users and private storage |
-| First shared instance | One Rust container on a host chosen later | PostgreSQL, application credentials and an optional S3 store |
-| Self-hosted release | Same image via Compose | PostgreSQL and private persistent volumes, no cloud account |
+| Personal | [Local launcher](self-host.md#local-launcher) | SQLite and managed files under the selected data directory |
+| Docker | [Compose](self-host.md#start-the-board-with-docker) | Separate persistent volume with its own board and owner |
+| Shared | [Single hosted server](production.md) | Persistent SQLite, filesystem or private S3-compatible objects |
+| Acceptance tests | [Local checks](../scripts/check-local.sh) | Disposable SQLite database, local objects and synthetic users |
 
-Share only the Auth origin and publishable key with the desktop. Keep storage keys and database credentials on the server. Use TLS for remote connections. Package migration and backup procedures separately from process startup. Test restoration of database records and object bytes together.
-
-A free hosted project is optional for small pilots. Recheck [capacity](https://supabase.com/pricing) and [upload limits](https://supabase.com/docs/guides/storage/uploads/file-limits) before deployment. Large datasets and checkpoints can stay in external stores. No Edge Functions or TypeScript runtime are required.
-
-## Decisions still open
-
-- Keep Iced for the MVP. Complete the remaining [desktop trial](specs/desktop.md) measurements before packaging.
-- Choose the container host, region and backup policy before storing shared research.
-- Set retention, upload limits and signed URL lifetimes before exposing storage outside a local installation.
+S3 stores managed files only. Losing the SQLite volume loses the board history unless a [verified backup](self-host.md#back-up-both-volumes) is available. A full archive captures all workspaces, including private conversations and credential hashes. Treat it as sensitive recovery material.

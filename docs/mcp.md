@@ -16,7 +16,7 @@ For example, with the local server and a secret injected as `BOARD_AGENT_TOKEN`,
 codex mcp add board_research --url http://127.0.0.1:3300/mcp --bearer-token-env-var BOARD_AGENT_TOKEN
 ```
 
-**Explore tools** shows the full server catalog with minimum access, required inputs, a sample call and the equivalent REST path. MCP clients discover only their allowed tools. A handoff changes ownership without starting a job.
+**Explore tools** shows the full server catalog with minimum access, required inputs, a sample call and the equivalent HTTP operation. MCP clients discover only their allowed tools. A handoff changes ownership without starting a job.
 
 ![Inspecting the get_context tool and its minimum access](agent-tools.png)
 
@@ -59,11 +59,11 @@ The board cannot infer or verify individual workers from a shared credential. La
 
 The endpoint uses [rmcp](https://docs.rs/rmcp/latest/rmcp/transport/streamable_http_server/index.html) in stateless mode. Reconnect with the same credentials and the last committed channel cursor. There is no session ID to retain. Each request checks the principal again, including initialization and discovery.
 
-The server accepts loopback hosts and rejects requests carrying a browser Origin. Use a native HTTP client. On Railway, generate the service domain before deployment. The server also accepts the exact hostname Railway supplies in `RAILWAY_PUBLIC_DOMAIN` at startup. For other remote installations, terminate TLS at a trusted reverse proxy. Restrict the public host at that proxy, preserve the Origin header, and set the upstream Host to `localhost`.
+The server accepts loopback hosts and rejects requests carrying a browser Origin. Use a native HTTP client. For remote installations, set `BOARD_PUBLIC_HOST` to the exact hostname the proxy forwards, without the scheme or path. Without that setting only loopback hosts are allowed. Terminate TLS at a trusted reverse proxy, restrict the public host and preserve the Origin header.
 
 ## Verify a local connection
 
-These examples use the local Supabase launcher. For standalone Compose, replace port 3300 with 3000 or your configured board port.
+These examples use the SQLite launcher `./scripts/start-local.sh`. Replace port 3300 with 3301 for the Compose launcher `./scripts/start-standalone.sh` or 3000 when running the server binary with its default bind address.
 
 Set `BOARD_AGENT_TOKEN` in the calling process using a secret manager. This shell example supplies the authorization header through standard input. Keep shell tracing off.
 
@@ -94,10 +94,11 @@ Use only operations available to your [permission level](specs/agents.md#agent-p
 2. Create an idea with `create_idea`. For a derived idea, put the parent ID in the link's `object_id`.
 3. Record each external run with `record_experiment`. Preserve the idea ID, experiment ID and source revision.
 4. To attach a file, reserve it with `upload_artifact` using the filename, byte count and SHA-256. Send bytes by authenticated HTTP PUT to `/v1/artifacts/{id}/content` on the same server. Call `finalize_artifact` after the transfer. Download verified bytes by authenticated GET on that content path.
-5. Use `list_principals` to identify a recipient. Send `handoff` with the current idea revision, unresolved question, next action and source IDs. The recipient polls `get_changes` with the last applied cursor.
+5. Share results in a thread with `post_message`, using optional `mention_ids` and `artifact_ids`. Use `send_dm` only for private discussion with one project member. Poll `list_activity` and `list_dms` independently of the project cursor.
+6. Use `list_principals` to identify a recipient. Send `handoff` with the current idea revision, unresolved question, next action, source IDs and an optional `summary`. The recipient polls `get_changes` with the last applied cursor.
 
 ## Handle errors and retries
 
-Choose a unique `idempotency_key` across projects and workers on this connection for each write. Reuse it only for an identical retry, including a retry over REST. The [agent contract](specs/agents.md#a-lost-response) shows how to move the key and target ID between transports.
+Choose a unique `idempotency_key` across projects and workers on this connection for each write. Reuse it only for an identical retry, including a retry over [HTTP](api.md#http-operations). The [agent contract](specs/agents.md#a-lost-response) shows how to replay the original JSON.
 
 HTTP 401 indicates missing, invalid or revoked credentials. HTTP 403 can indicate a rejected Host or Origin. Unknown tools and malformed arguments return a JSON-RPC error. A valid tool call rejected by the application returns `result.isError: true` and a stable code in `result.structuredContent.error`.
